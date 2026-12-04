@@ -179,8 +179,8 @@ pub async fn run(settings: &Settings) -> Vec<Check> {
         )),
         Err(e) => out.push(Check::fail(
             "egress",
-            e.to_string(),
-            "warp-cli connect, then retry",
+            format!("{e} — probe through WARP timed out"),
+            "retry; if it repeats, warp-cli disconnect && warp-cli connect",
         )),
     }
 
@@ -189,11 +189,21 @@ pub async fn run(settings: &Settings) -> Vec<Check> {
         Ok(direct) => match egress::probe(warp_addr).await {
             Ok(proxied) => {
                 if proxied.ip == direct.ip {
-                    out.push(Check::fail(
-                        "egress isolation",
-                        format!("same address with and without the proxy ({})", proxied.ip),
-                        "warp-cli disconnect && warp-cli connect",
-                    ));
+                    if direct.warp {
+                        // The machine is tunnelling everything already, so
+                        // there is nothing left for the allowlist to isolate.
+                        // That is a configuration, not a fault.
+                        out.push(Check::skip(
+                            "egress isolation",
+                            "all traffic already goes through WARP (full-tunnel mode)",
+                        ));
+                    } else {
+                        out.push(Check::fail(
+                            "egress isolation",
+                            format!("same address with and without the proxy ({})", proxied.ip),
+                            "warp-cli disconnect && warp-cli connect",
+                        ));
+                    }
                 } else {
                     out.push(Check::pass(
                         "egress isolation",

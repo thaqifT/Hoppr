@@ -4,6 +4,7 @@
 //! is what both the CLI and the desktop window read. Nothing here polls the
 //! network harder than once a minute.
 
+use std::net::SocketAddr;
 use std::path::PathBuf;
 use std::sync::atomic::Ordering;
 use std::sync::Arc;
@@ -98,6 +99,9 @@ impl Snapshot {
 #[derive(Debug, Clone, Serialize)]
 pub struct HopReport {
     pub ok: bool,
+    /// False when the pre-hop address could not be measured. The hop may still
+    /// have worked; it just cannot be proven, and the UI must not claim it did.
+    pub verified: bool,
     pub before: Option<String>,
     pub after: Option<String>,
     pub moved: bool,
@@ -256,66 +260,63 @@ impl Agent {
         let started = Instant::now();
         let settings = self.settings().await;
         let warp = WarpCli::discover()?;
+        let warp_addr: SocketAddr = format!("127.0.0.1:{}", settings.warp_proxy_port)
+            .parse()
+            .map_err(|_| HopprError::other("bad warp proxy port"))?;
 
         {
             let mut s = self.inner.snapshot.write().await;
             s.last_error = None;
         }
 
-        let before = egress::probe(
-            format!("127.0.0.1:{}", settings.warp_proxy_port)
-                .parse()
-                .unwrap(),
-        )
-        .await
-        .ok();
-
         warp.ensure_proxy_mode(settings.warp_proxy_port).await?;
 
-        let mut attempts = 0u32;
-        let mut after = None;
+        // Baseline. A hop that cannot be measured is not a hop that failed —
+        // but it is also not a hop that can be proven, and the report has to
+        // say which one it is.
+        let before = egress::probe(warp_addr).await.ok();
+        let verified = before.is_some();
+
+        let mut after: Option<egress::Egress> = None;
         let mut last_err: Option<HopprError> = None;
+        let mut moved = false;
 
-        while attempts < 3 {
-            attempts += 1;
-            warp.reconnect().await?;
+        // Each pass rotates the key pair and reconnects. On a healthy link the
+        // first pass moves the /64; a degraded link sometimes needs two.
+        for attempt in 1..=3u32 {
+            if let Err(e) = warp.reconnect().await {
+                tracing::warn!(attempt, error = %e, "reconnect failed");
+                last_err = Some(e);
+                continue;
+            }
 
-            match egress::probe(
-                format!("127.0.0.1:{}", settings.warp_proxy_port)
-                    .parse()
-                    .unwrap(),
-            )
-            .await
-            {
+            match egress::probe(warp_addr).await {
                 Ok(e) => {
-                    let moved = match &before {
-                        Some(b) => egress::moved_from(b, &e),
-                        None => true,
-                    };
-                    if moved {
-                        after = Some(e);
-                        break;
-                    }
-                    if settings.rotate_on_stale {
-                        tracing::info!(attempt = attempts, "egress did not move, rotating again");
-                        warp.rotate_egress().await?;
-                        tokio::time::sleep(Duration::from_millis(1500)).await;
-                        if let Ok(e2) = egress::probe(
-                            format!("127.0.0.1:{}", settings.warp_proxy_port)
-                                .parse()
-                                .unwrap(),
-                        )
-                        .await
-                        {
-                            if egress::moved_from(&e, &e2) {
-                                after = Some(e2);
-                                break;
-                            }
+                    match &before {
+                        Some(b) if egress::moved_from(b, &e) => {
+                            moved = true;
+                            after = Some(e);
+                            last_err = None;
+                            break;
+                        }
+                        Some(_) => {
+                            tracing::info!(attempt, ip = %e.ip, "egress unchanged, rotating again");
+                            after = Some(e);
+                            last_err = None;
+                        }
+                        None => {
+                            // Nothing to compare against. Connected is all
+                            // that can be asserted.
+                            after = Some(e);
+                            last_err = None;
+                            break;
                         }
                     }
-                    after = Some(e);
                 }
-                Err(e) => last_err = Some(e),
+                Err(e) => {
+                    tracing::warn!(attempt, error = %e, "post-hop probe failed");
+                    last_err = Some(e);
+                }
             }
         }
 
@@ -325,11 +326,6 @@ impl Agent {
 
         let ms = started.elapsed().as_millis() as u64;
         *self.inner.last_hop.write().await = Some(Instant::now());
-
-        let moved = match (&before, &after) {
-            (Some(b), Some(a)) => egress::moved_from(b, a),
-            _ => false,
-        };
 
         {
             let mut snap = self.inner.snapshot.write().await;
@@ -346,20 +342,27 @@ impl Agent {
         }
         self.refresh().await;
 
+        let message = if after.is_none() {
+            last_err
+                .as_ref()
+                .map(|e| e.to_string())
+                .unwrap_or_else(|| "hop failed".into())
+        } else if moved {
+            "new egress".to_string()
+        } else if !verified {
+            "connected — could not measure the address before the hop".to_string()
+        } else {
+            "connected, address unchanged after three rotations".to_string()
+        };
+
         Ok(HopReport {
             ok: after.is_some(),
+            verified,
             before: before.as_ref().map(|e| e.ip.clone()),
             after: after.as_ref().map(|e| e.ip.clone()),
             moved,
             ms,
-            message: match (&before, &after) {
-                (Some(_), Some(_)) if moved => "new egress".into(),
-                (Some(_), Some(_)) => "connected, address unchanged".into(),
-                (_, Some(_)) => "connected".into(),
-                _ => last_err
-                    .map(|e| e.to_string())
-                    .unwrap_or_else(|| "hop failed".into()),
-            },
+            message,
         })
     }
 

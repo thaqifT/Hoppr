@@ -46,6 +46,7 @@ export type Snapshot = {
 
 export type HopReport = {
   ok: boolean;
+  verified: boolean;
   before: string | null;
   after: string | null;
   moved: boolean;

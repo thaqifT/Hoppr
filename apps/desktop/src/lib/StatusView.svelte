@@ -16,10 +16,16 @@
     message = null;
     try {
       const r = await api.hop();
-      message = r.moved
-        ? `Moved. ${r.after} in ${r.ms} ms.`
-        : `Egress unchanged after ${r.ms} ms — ${r.message}`;
-      messageKind = r.moved ? "ok" : "bad";
+      if (r.moved) {
+        message = `Moved. ${(r.before ?? "?").slice(0, 18)} -> ${(r.after ?? "?").slice(0, 18)} in ${r.ms} ms.`;
+        messageKind = "ok";
+      } else if (!r.verified) {
+        message = `Connected in ${r.ms} ms, but the address before the hop could not be measured, so the move is unproven.`;
+        messageKind = "bad";
+      } else {
+        message = `Still on the same /64 after ${r.ms} ms. WARP handed back the same address; press Hop again.`;
+        messageKind = "bad";
+      }
     } catch (e) {
       message = String(e);
       messageKind = "bad";

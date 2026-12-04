@@ -12,7 +12,9 @@ use serde::{Deserialize, Serialize};
 
 use crate::error::{HopprError, Result};
 
-const PROBE_TIMEOUT: Duration = Duration::from_secs(9);
+const PROBE_TIMEOUT: Duration = Duration::from_secs(5);
+const PROBE_ATTEMPTS: usize = 3;
+const PROBE_BACKOFF: Duration = Duration::from_millis(600);
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 pub struct Egress {
@@ -88,29 +90,55 @@ async fn trace(c: &reqwest::Client) -> Result<(String, bool, Option<String>)> {
     }
 }
 
+/// Ask Cloudflare's trace endpoint through `via`.
+///
+/// Retried: a single timeout on a degraded WARP link used to surface as
+/// "egress probe failed" and read like a broken install. Three short attempts
+/// cost nothing when the link is healthy and survive a 300 ms RTT spike.
 pub async fn probe(warp_proxy: SocketAddr) -> Result<Egress> {
+    let mut last: Option<HopprError> = None;
+
+    for attempt in 0..PROBE_ATTEMPTS {
+        match probe_once(warp_proxy).await {
+            Ok(e) => return Ok(e),
+            Err(e) => {
+                tracing::debug!(attempt = attempt + 1, error = %e, "egress probe attempt failed");
+                last = Some(e);
+                if attempt + 1 < PROBE_ATTEMPTS {
+                    tokio::time::sleep(PROBE_BACKOFF).await;
+                }
+            }
+        }
+    }
+
+    Err(last.unwrap_or_else(|| HopprError::Egress("probe failed".into())))
+}
+
+async fn probe_once(warp_proxy: SocketAddr) -> Result<Egress> {
     let c = client(Some(warp_proxy))?;
 
     let (ip, warp, colo) = trace(&c).await?;
     let (ipv4, ipv6) = classify(&ip);
 
-    // A second opinion from a different network path. If the two disagree,
-    // something is intercepting one of them and the address is not trusted.
+    // A second opinion from a different network path. Best effort: the trace
+    // answer is authoritative, and a failing ipify must not invalidate a good
+    // reading — that turned a healthy link into a red check.
     let second = c
         .get("https://api64.ipify.org?format=json")
+        .timeout(Duration::from_secs(4))
         .send()
-        .await
-        .map_err(|e| HopprError::Egress(format!("ipify: {e}")))?
-        .json::<Ipify>()
-        .await
-        .map_err(|e| HopprError::Egress(format!("ipify json: {e}")))?;
+        .await;
 
-    if second.ip.trim() != ip {
-        tracing::warn!(
-            trace = %ip,
-            ipify = %second.ip,
-            "egress probes disagree"
-        );
+    match second {
+        Ok(resp) => match resp.json::<Ipify>().await {
+            Ok(body) => {
+                if body.ip.trim() != ip {
+                    tracing::warn!(trace = %ip, ipify = %body.ip, "egress probes disagree");
+                }
+            }
+            Err(e) => tracing::debug!(error = %e, "ipify body unreadable, trusting trace"),
+        },
+        Err(e) => tracing::debug!(error = %e, "ipify unreachable, trusting trace"),
     }
 
     Ok(Egress {
