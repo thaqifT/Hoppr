@@ -1,20 +1,64 @@
-<img src="assets/banner.jpg" alt="Hoppr - fresh egress for OpenCode, local-only, zero telemetry" width="100%">
+<img src="assets/banner.jpg" alt="Hoppr — fresh egress for OpenCode" width="100%">
 
-# Hoppr
+<p align="center">
+  <a href="LICENSE"><img alt="licence: MIT" src="https://img.shields.io/badge/licence-MIT-f2661b?style=flat-square&amp;labelColor=131210"></a>
+  <img alt="platform: macOS + Windows" src="https://img.shields.io/badge/platform-macOS%20%2B%20Windows-f2661b?style=flat-square&amp;labelColor=131210">
+  <img alt="built with Rust and Tauri 2" src="https://img.shields.io/badge/built%20with-Rust%20%2B%20Tauri%202-f2661b?style=flat-square&amp;labelColor=131210">
+  <a href="https://github.com/thaqifT/Hoppr/releases/tag/v0.1.0"><img alt="release: v0.1.0" src="https://img.shields.io/badge/release-v0.1.0-f2661b?style=flat-square&amp;labelColor=131210"></a>
+</p>
 
-Fresh egress for OpenCode on macOS and Windows.
+<p align="center">
+  <a href="https://github.com/thaqifT/Hoppr/releases">Releases</a> &nbsp;·&nbsp;
+  <a href="docs/ARCHITECTURE.md">Architecture</a> &nbsp;·&nbsp;
+  <a href="docs/AUDIT.md">Audit</a> &nbsp;·&nbsp;
+  <a href="docs/DESIGN.md">Design</a> &nbsp;·&nbsp;
+  <a href="SECURITY.md">Security</a> &nbsp;·&nbsp;
+  <a href="CONTRIBUTING.md">Contributing</a>
+</p>
 
-Hoppr does three things and stops:
+**Hoppr** is a desktop app for macOS and Windows that moves OpenCode's egress through Cloudflare WARP, watches for the free-limit wall, and rotates the tunnel when it lands. New IPv6 `/64`, the client-side lock cleared, `continue` sent. It talks to `warp-cli` and `opencode` on loopback, and to nothing else.
 
-1. Routes OpenCode's outbound traffic through Cloudflare WARP.
-2. Watches OpenCode's log for a free-limit wall.
-3. Rotates the WARP key pair, clears the client-side lock, and sends `continue`.
+<p align="center">
+  <img src="assets/ui-status.png" width="760" alt="Hoppr status view: the current WARP IPv6 address, hop controls, OpenCode wiring state, rotation counters and token usage">
+</p>
 
-No telemetry. No account. No remote config. No auto-updater. It talks to `warp-cli` and `opencode` on your machine and to Cloudflare's edge. That is the whole list.
+## What it does
 
----
+Five steps, in this order. Nothing else runs.
 
-## Requirements
+| | Step | Mechanism |
+|---|---|---|
+| **01** | Watch | Tails `opencode.log` by byte offset with truncation detection. Free-limit lines are classified, and the `ses_…` id is pulled out of them. |
+| **02** | Detect | A free-limit line is the trigger. Auto-hop is on by default, with a 20 s cooldown between rotations. |
+| **03** | Rotate | `warp-cli tunnel rotate-keys`, endpoint reset, disconnect, reconnect — 45 s ceiling, then poll until WARP reports connected and egress answers. |
+| **04** | Verify | Re-probes the address and compares the `/64`. Same prefix means the hop failed, and it rotates again — up to three passes. "Connected" is never mistaken for "moved". |
+| **05** | Resume | A narrow `DELETE` on the limit rows in `drafts.sqlite`, then `opencode run --session <id> continue` with the proxy env set. The documented CLI path — no synthetic keystrokes. |
+
+The hop itself, exactly as it runs:
+
+```
+probe egress through WARP              → before
+warp-cli protocol set masque
+warp-cli proxy port 40000
+warp-cli mode proxy
+warp-cli tunnel rotate-keys            → new key pair, same registration
+warp-cli tunnel endpoint reset
+warp-cli disconnect  ·  sleep 800 ms  ·  warp-cli connect
+poll: status == Connected && egress reachable
+compare /64                            → unchanged? rotate again, 3 passes max
+bump epoch                             → every live tunnel closes
+persist                                → hops += 1
+```
+
+The epoch is a `tokio::sync::watch<u64>`. Every relay task holds a receiver and drops both sockets when it fires, so a tunnel opened on the old `/64` cannot outlive the hop. One channel, not a registry of sockets with a lifetime problem.
+
+## Why it exists
+
+OpenCode's free tier stops when the service decides this client has had enough. That check runs against the connection the request arrives on — an address, not a password. Hoppr changes the address: it rotates the WARP key pair, reconnects, and refuses to report success until the `/64` has actually moved.
+
+That is the whole trick, and it has a ceiling. If a limit is attached to your **account** — a plan quota, a billing state, an organisation policy — a new egress address does not touch it, and Hoppr will not pretend otherwise. A hop that lands on the same prefix is reported as a failed hop, in the window and on the command line. Hoppr rotates egress. It does not defeat account-level quotas.
+
+## Install
 
 | | |
 |---|---|
@@ -23,78 +67,98 @@ No telemetry. No account. No remote config. No auto-updater. It talks to `warp-c
 | **macOS** | 11 Big Sur or newer, Apple silicon or Intel |
 | **Windows** | 10 or 11, x64 |
 
-WARP must be running at least once so it is registered. Hoppr will put it into local-proxy mode itself.
+WARP must have run at least once so it is registered. Hoppr puts it into local-proxy mode itself.
 
-## Install
+### macOS
 
-Build from source:
+Download `Hoppr_0.1.0_universal.dmg` from [Releases](https://github.com/thaqifT/Hoppr/releases/tag/v0.1.0), open it, drag **Hoppr** to Applications.
+
+The build is ad-hoc signed, not notarised — there is no paid Apple Developer ID behind it — so Gatekeeper refuses the first launch. Either:
+
+- Right-click **Hoppr** in Applications → **Open** → **Open** again, or
+- `xattr -dr com.apple.quarantine /Applications/Hoppr.app`
+
+### Windows
+
+Run `Hoppr_0.1.0_x64-setup.exe`. Per-user install, no administrator prompt. Requires Cloudflare WARP for Windows.
+
+### Verify the download
+
+Each release attaches `SHA256SUMS-macos.txt` and `SHA256SUMS-windows.txt`.
 
 ```bash
-git clone https://github.com/<you>/hoppr
-cd hoppr
-npm install --prefix apps/desktop
-cargo tauri build --prefix apps/desktop      # or: cd apps/desktop && npx tauri build
+shasum -a 256 -c SHA256SUMS-macos.txt
 ```
 
-Output:
+```powershell
+Get-FileHash .\Hoppr_0.1.0_x64-setup.exe -Algorithm SHA256
+```
 
-- macOS: `target/release/bundle/dmg/Hoppr_0.1.0_universal.dmg`
-- Windows: `target/release/bundle/nsis/Hoppr_0.1.0_x64-setup.exe`
+### From source
 
-Unsigned builds are ad-hoc signed. On macOS the first launch needs right-click → **Open**, or `xattr -dr com.apple.quarantine /Applications/Hoppr.app`.
+```bash
+git clone https://github.com/thaqifT/Hoppr
+cd Hoppr
+npm ci --prefix apps/desktop
+cd apps/desktop && cargo tauri build      # dmg + app on macOS, nsis on Windows
+```
 
-## Use
+The CLI is the same engine with no window:
 
-Launch Hoppr. It starts the proxy, wires OpenCode, and sits in the tray. That is it — click **Hop now** if you want a new address immediately.
+```bash
+cargo build --release -p hoppr-cli        # target/release/hoppr
+```
 
-The window has three screens: **Status**, **Activity**, **Settings**. Closing the window hides it; the tray keeps working. Quit from the menu or the tray.
+## The app
+
+Three views. Closing the window hides it; the tray keeps working.
+
+<p align="center">
+  <img src="assets/ui-activity.png" width="49%" alt="Hoppr activity view: a live tail of the local log, free-limit hits highlighted in orange">
+  <img src="assets/ui-settings.png" width="49%" alt="Hoppr settings view: ports and timing, allowlist-only, auto-hop, autostart and tray behaviour">
+</p>
+
+**Status** is the instrument panel: the current edge address, the hop button, the wiring state, rotation counters and cadence, and token usage read out of OpenCode's own database — read-only, never uploaded. **Activity** tails the local log and marks the limit hits. **Settings** holds the ports, the allowlist switch, auto-hop, and whether the close button hides or quits.
+
+`⌘1` / `⌘2` / `⌘3` switch views (`Ctrl` on Windows), `⌘,` opens Settings, `⌘H` hops from the Status view.
 
 ## Command line
 
-The same engine, no window:
+The same core, no window. Every command takes `--json`.
 
-```bash
-hoppr doctor          # every dependency, one line each
-hoppr status          # current egress, wiring, counters
-hoppr hop             # rotate now, print the new address
-hoppr run             # foreground: proxy + watcher, ctrl-c to stop
-hoppr wire            # point OpenCode at Hoppr
-hoppr unwire          # put OpenCode back
-hoppr resume          # clear the lock and send continue
-```
+| Command | What it does |
+|---|---|
+| `hoppr run` | Start the proxy and the watcher in the foreground. Wires OpenCode unless `--no-wire`. |
+| `hoppr status` | One screen: WARP state, egress address, wiring, counters. |
+| `hoppr hop` | Rotate now, print the address before and after, and the time it took. |
+| `hoppr doctor` | Twelve checks, one line each, with a remedy on the line below any failure. |
+| `hoppr wire` | Point OpenCode at Hoppr through its own `service.json`. |
+| `hoppr unwire` | Restore `service.json` byte for byte. |
+| `hoppr resume` | Clear the limit rows and send `continue`, optionally for one session id. |
 
-All of them take `--json`.
+## Safety and limits
 
-## How it works
+### By design
 
-```
-OpenCode (CLI + Desktop)
-   │  HTTPS_PROXY=http://127.0.0.1:41987
-   ▼
-hoppr-core ── CONNECT allowlist ──► 127.0.0.1:40000 (WARP local proxy, MASQUE)
-   │                                        │
-   ├─ watch   tail opencode.log            ▼
-   ├─ resume  clear drafts.sqlite      fresh IPv6 /64
-   └─ egress  verify the address moved
-```
+- **Local only.** The proxy binds `127.0.0.1:41987` and never `0.0.0.0`. It is not reachable from your LAN or the internet. No remote control channel, no API key.
+- **Zero telemetry.** No analytics, no update check, no crash reporting, no remote config. There is no Hoppr-owned server to send anything to.
+- **Two child processes, both local:** `warp-cli` and `opencode`. The only outbound hosts in the source are Cloudflare's `cdn-cgi/trace` and `api64.ipify.org`, used once per hop to prove the address moved.
+- **Allowlist on by default.** `opencode.ai`, `opencode.com`, `opencode.dev`, `models.dev`. Everything else is refused at 403 unless you turn the allowlist off in Settings.
+- **Never touches credentials.** No keychain, no tokens, no auth files. The only file written outside Hoppr's own folder is `~/.config/opencode/service.json`, and it is backed up before the first write.
+- **No direct fallback.** If WARP is down, the request fails. Hoppr has no code path that connects to a destination itself, so it cannot leak your real address by falling back.
 
-`warp-cli` exposes a SOCKS5 proxy on loopback. Hoppr accepts `CONNECT`, hands the socket to WARP, and relays bytes with no TLS termination — it cannot read your traffic because it never holds a key.
+### Limits, honestly
 
-When the log shows a limit, Hoppr rotates the WARP key pair (`tunnel rotate-keys` + `tunnel endpoint reset`), reconnects, verifies the egress `/64` actually changed, deletes the limit rows from OpenCode's `drafts.sqlite`, and runs `opencode run --session <id> continue` through the proxy.
+- **WARP proxy mode is MASQUE only.** WireGuard does not work in proxy mode; Hoppr sets `protocol masque` for you.
+- **Cloudflare closes idle proxy requests after 10 seconds.** Streaming is fine; a request that produces nothing for 10 s is cut. That is a WARP constraint, not a Hoppr one.
+- **Not notarised.** Ad-hoc signed builds run, but Gatekeeper asks once.
 
-Full detail in [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
+`docs/AUDIT.md` lists everything removed from the upstream project and what replaced it, and gives you the greps to check the claims above yourself.
 
-## Limits, honestly
+## Attribution
 
-- **WARP local-proxy mode is MASQUE only.** WireGuard does not work in proxy mode; Hoppr sets `protocol masque` for you. Full-tunnel mode still uses WireGuard.
-- **Cloudflare closes idle proxy requests after 10 seconds.** Streaming responses are fine; a request that produces nothing for 10 s will be cut. This is a WARP constraint, not a Hoppr one.
-- **The allowlist is on by default.** `opencode.ai`, `opencode.com`, `opencode.dev`, `models.dev`. Everything else is refused at 403 unless you turn the allowlist off in Settings.
-- **No notarisation without a paid Apple Developer ID.** Ad-hoc signed builds run, but Gatekeeper asks once.
+Hoppr is a port of **OpenHop** by the OpenHop contributors (MIT), itself derived from **Opencode Unlimited** by **ShadowySphinx**. Every part of the original that behaved like malware was removed rather than disabled — `docs/AUDIT.md` records each one.
 
-## What was removed
-
-Hoppr is a port of [OpenHop](https://github.com/) (MIT), itself derived from Opencode Unlimited by ShadowySphinx. Every part of the original that behaved like malware was removed rather than disabled. [docs/AUDIT.md](docs/AUDIT.md) lists each one and what replaced it.
-
-## License
+## Licence
 
 MIT. See [LICENSE](LICENSE).

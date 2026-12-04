@@ -4,7 +4,7 @@
 
 ```
 apps/desktop            Tauri 2 shell — window, tray, menu, IPC
-apps/desktop/ui         Svelte 5 + TypeScript, compiled to static assets
+apps/desktop/src        Svelte 5 + TypeScript, compiled to static assets
 crates/hoppr-core       everything that does work
 crates/hoppr-cli        the same core, no window
 ```
@@ -12,6 +12,40 @@ crates/hoppr-cli        the same core, no window
 `hoppr-core` has no UI dependency and no knowledge of Tauri. The desktop app is a thin layer that calls it and draws the result. The CLI is a second thin layer over the same functions, which is why `hoppr doctor` in a terminal and the Doctor button in the window cannot disagree.
 
 ## Data flow
+
+The whole path, in one line:
+
+```
+OpenCode  (CLI + Desktop)
+   │  HTTPS_PROXY=http://127.0.0.1:41987
+   ▼
+127.0.0.1:41987   hoppr proxy    CONNECT, allowlist, no TLS termination
+   │
+   ▼
+127.0.0.1:40000   WARP socks5    MASQUE to the edge
+   │
+   ▼
+internet          fresh IPv6 /64, rotated per hop
+```
+
+Three loops run around that path. None of them is on it.
+
+```
+status loop    10 s    warp-cli status → Snapshot → 1 s broadcast to the UI
+egress probe   60 s    cdn-cgi/trace + ipify through WARP → current /64
+watch loop    500 ms   tail opencode.log → free-limit line → ses_… id
+```
+
+The watch loop is the only one that can start a hop, and a hop is a chain:
+
+```
+free-limit line
+   └─► agent::hop()    rotate keys, reset endpoint, reconnect, verify /64, bump epoch
+         └─► resume()  DELETE the limit rows, `opencode run --session <id> continue`
+```
+
+A hop never blocks the proxy: the accept loop keeps serving, and live tunnels
+are closed by the epoch bump once the new address is proven.
 
 ```
                     ┌──────────── hoppr-core ────────────┐
