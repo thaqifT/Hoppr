@@ -8,10 +8,17 @@ on:
 permissions:
   contents: write
 
+env:
+  CARGO_TERM_COLOR: always
+
 jobs:
   macos:
     name: macOS universal
     runs-on: macos-14
+    env:
+      APPLE_ID: ${{ secrets.APPLE_ID }}
+      APPLE_PASSWORD: ${{ secrets.APPLE_PASSWORD }}
+      APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
     steps:
       - uses: actions/checkout@v4
 
@@ -27,35 +34,41 @@ jobs:
           cache: npm
           cache-dependency-path: apps/desktop/package-lock.json
 
-      - run: npm ci
+      - name: Install frontend deps
         working-directory: apps/desktop
+        run: npm ci
 
-      - run: cargo install tauri-cli --version "^2" --locked
+      - name: Install tauri-cli
+        run: cargo install tauri-cli --version "^2" --locked
 
       - name: Build universal
         working-directory: apps/desktop
         run: cargo tauri build --target universal-apple-darwin
 
-      - name: Sign and notarise (skipped without secrets)
+      - name: Sign and notarise
         if: env.APPLE_ID != ''
-        env:
-          APPLE_ID: ${{ secrets.APPLE_ID }}
-          APPLE_PASSWORD: ${{ secrets.APPLE_PASSWORD }}
-          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
         run: ./scripts/notarize.sh
 
-      - name: Checksums
-        working-directory: apps/desktop/src-tauri/target/universal-apple-darwin/release/bundle
+      - name: Locate bundle
         run: |
-          shasum -a 256 dmg/*.dmg > SHA256SUMS.txt
-          cat SHA256SUMS.txt
+          set -eu
+          BUNDLE="target/universal-apple-darwin/release/bundle"
+          test -d "$BUNDLE" || { echo "no bundle at $BUNDLE"; find target -name '*.dmg' -o -name '*.app' | head -50; exit 1; }
+          ls -la "$BUNDLE/dmg" || true
+          echo "BUNDLE=$BUNDLE" >> "$GITHUB_ENV"
+
+      - name: Checksums
+        run: |
+          cd "$BUNDLE/dmg"
+          shasum -a 256 *.dmg | tee "$BUNDLE/SHA256SUMS-macos.txt"
 
       - uses: actions/upload-artifact@v4
         with:
           name: hoppr-macos-universal
+          if-no-files-found: error
           path: |
-            apps/desktop/src-tauri/target/universal-apple-darwin/release/bundle/dmg/*.dmg
-            apps/desktop/src-tauri/target/universal-apple-darwin/release/bundle/SHA256SUMS.txt
+            target/universal-apple-darwin/release/bundle/dmg/*.dmg
+            target/universal-apple-darwin/release/bundle/SHA256SUMS-macos.txt
 
   windows:
     name: Windows x64
@@ -73,19 +86,32 @@ jobs:
           cache: npm
           cache-dependency-path: apps/desktop/package-lock.json
 
-      - run: npm ci
+      - name: Install frontend deps
         working-directory: apps/desktop
+        run: npm ci
 
-      - run: cargo install tauri-cli --version "^2" --locked
+      - name: Install tauri-cli
+        run: cargo install tauri-cli --version "^2" --locked
 
       - name: Build
         working-directory: apps/desktop
         run: cargo tauri build
 
+      - name: Checksums
+        shell: pwsh
+        run: |
+          $exe = Get-ChildItem target/release/bundle/nsis/*.exe -ErrorAction SilentlyContinue
+          if (-not $exe) { throw "no nsis installer produced" }
+          $exe | ForEach-Object { "{0}  {1}" -f (Get-FileHash $_.FullName -Algorithm SHA256).Hash.ToLower(), $_.Name } |
+            Set-Content target/release/bundle/SHA256SUMS-windows.txt
+
       - uses: actions/upload-artifact@v4
         with:
           name: hoppr-windows-x64
-          path: apps/desktop/src-tauri/target/release/bundle/nsis/*.exe
+          if-no-files-found: error
+          path: |
+            target/release/bundle/nsis/*.exe
+            target/release/bundle/SHA256SUMS-windows.txt
 
   publish:
     name: Publish
@@ -96,7 +122,43 @@ jobs:
         with:
           path: artifacts
 
+      - name: Flatten
+        run: |
+          mkdir -p out
+          find artifacts -type f \( -name '*.dmg' -o -name '*.exe' -o -name 'SHA256SUMS-*.txt' \) -exec cp {} out/ \;
+          ls -la out
+
       - uses: softprops/action-gh-release@v2
         with:
-          files: artifacts/**/*
-          generate_release_notes: true
+          files: out/*
+          name: Hoppr ${{ github.ref_name }}
+          draft: false
+          prerelease: false
+          body: |
+            Hoppr moves OpenCode's egress through Cloudflare WARP, clears the client-side
+            free-limit lock, and sends `continue`. It talks to `warp-cli` and `opencode`
+            on localhost, and to nothing else.
+
+            ## macOS
+
+            1. Download `Hoppr_*_universal.dmg`, open it, drag **Hoppr** to Applications.
+            2. The build is unsigned, so macOS will refuse the first launch. Fix it one of two ways:
+               - Right-click **Hoppr** in Applications → **Open** → **Open** again, or
+               - `xattr -dr com.apple.quarantine /Applications/Hoppr.app`
+            3. Hoppr needs **Cloudflare WARP** installed and signed in. It drives `warp-cli`;
+               it does not bundle or replace it.
+
+            ## Windows
+
+            Run `Hoppr_*_x64-setup.exe`. Per-user install, no administrator prompt.
+            Requires Cloudflare WARP for Windows.
+
+            ## Both
+
+            - Requires [OpenCode](https://opencode.ai) installed.
+            - First run: press **Hop now** once, then **Wire** to point OpenCode at Hoppr.
+            - `SHA256SUMS-*.txt` is attached so you can verify what you downloaded.
+
+            Unsigned builds carry no Apple Developer ID. Nothing is sent anywhere: no
+            telemetry, no update pings, no accounts. See `docs/AUDIT.md` in the repo for
+            exactly what was removed from the upstream project and why.
