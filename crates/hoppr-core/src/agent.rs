@@ -1,0 +1,528 @@
+//! The running program: proxy, WARP control, watcher and resumer together.
+//!
+//! One task owns each loop. They share a `Snapshot` behind an `RwLock`, which
+//! is what both the CLI and the desktop window read. Nothing here polls the
+//! network harder than once a minute.
+
+use std::path::PathBuf;
+use std::sync::atomic::Ordering;
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+use serde::{Deserialize, Serialize};
+use tokio::sync::{broadcast, watch, RwLock};
+
+use crate::egress::{self, Egress};
+use crate::error::{HopprError, Result};
+use crate::opencode;
+use crate::paths;
+use crate::proxy::{Metrics, Proxy, ProxyConfig};
+use crate::resume;
+use crate::state::{now_ms, Persisted, Runtime, Settings};
+use crate::warp::WarpCli;
+use crate::watch::{Signal, Tailer};
+
+const STATUS_TICK: Duration = Duration::from_secs(10);
+const EGRESS_TICK: Duration = Duration::from_secs(60);
+const LOG_TICK: Duration = Duration::from_millis(500);
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+pub struct MetricsView {
+    pub accepted: u64,
+    pub tunnels: u64,
+    pub refused_host: u64,
+    pub upstream_errors: u64,
+    pub bytes_up: u64,
+    pub bytes_down: u64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+pub struct Snapshot {
+    pub running: bool,
+    pub platform: String,
+    pub version: String,
+    pub warp_connected: bool,
+    pub warp_version: Option<String>,
+    pub proxy_port: u16,
+    pub warp_proxy_port: u16,
+    pub allowlist_only: bool,
+    pub egress: Option<Egress>,
+    pub hops: u64,
+    pub last_hop_ms: u64,
+    pub last_hop_at: u64,
+    pub cooldown_remaining: u64,
+    pub wired: bool,
+    pub wiring_path: String,
+    pub opencode_found: bool,
+    pub opencode_path: Option<String>,
+    pub log_path: String,
+    pub incidents: u64,
+    pub last_error: Option<String>,
+    pub metrics: MetricsView,
+    pub started_at: u64,
+    pub updated_at: u64,
+}
+
+impl Snapshot {
+    fn new(settings: &Settings) -> Self {
+        let wiring = opencode::status();
+        let oc = paths::find_opencode();
+        Self {
+            running: false,
+            platform: std::env::consts::OS.to_string(),
+            version: env!("CARGO_PKG_VERSION").to_string(),
+            warp_connected: false,
+            warp_version: None,
+            proxy_port: settings.hoppr_proxy_port,
+            warp_proxy_port: settings.warp_proxy_port,
+            allowlist_only: settings.allowlist_only,
+            egress: None,
+            hops: 0,
+            last_hop_ms: 0,
+            last_hop_at: 0,
+            cooldown_remaining: 0,
+            wired: wiring.wired,
+            wiring_path: wiring.path.display().to_string(),
+            opencode_found: oc.is_some(),
+            opencode_path: oc.as_ref().map(|p| p.display().to_string()),
+            log_path: paths::opencode_log().display().to_string(),
+            incidents: 0,
+            last_error: None,
+            metrics: MetricsView::default(),
+            started_at: now_ms(),
+            updated_at: now_ms(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct HopReport {
+    pub ok: bool,
+    pub before: Option<String>,
+    pub after: Option<String>,
+    pub moved: bool,
+    pub ms: u64,
+    pub message: String,
+}
+
+struct Inner {
+    settings: RwLock<Settings>,
+    snapshot: RwLock<Snapshot>,
+    epoch: watch::Sender<u64>,
+    stop: watch::Sender<bool>,
+    events: broadcast::Sender<Snapshot>,
+    metrics: Arc<Metrics>,
+    last_hop: RwLock<Option<Instant>>,
+    persisted_path: PathBuf,
+}
+
+#[derive(Clone)]
+pub struct Agent {
+    inner: Arc<Inner>,
+}
+
+impl Agent {
+    /// Bind the listener and start every background loop.
+    pub async fn start(settings: Settings) -> Result<(Self, std::net::SocketAddr)> {
+        let mut persisted = crate::state::load(&paths::state_file());
+        // Caller-provided settings win over whatever was on disk.
+        persisted.settings = settings.clone();
+
+        let mut snap = Snapshot::new(&settings);
+        snap.hops = persisted.runtime.hops;
+        snap.last_hop_ms = persisted.runtime.last_hop_ms;
+        snap.last_hop_at = persisted.runtime.last_hop_at;
+
+        let (epoch_tx, epoch_rx) = watch::channel(0u64);
+        let (stop_tx, stop_rx) = watch::channel(false);
+        let (events, _) = broadcast::channel(64);
+
+        let listen: std::net::SocketAddr = format!("127.0.0.1:{}", settings.hoppr_proxy_port)
+            .parse()
+            .map_err(|e| HopprError::Proxy(format!("listen addr: {e}")))?;
+        let warp_addr: std::net::SocketAddr = format!("127.0.0.1:{}", settings.warp_proxy_port)
+            .parse()
+            .map_err(|e| HopprError::Proxy(format!("warp addr: {e}")))?;
+
+        let mut cfg = ProxyConfig::new(listen, warp_addr);
+        cfg.allowlist_only = settings.allowlist_only;
+
+        let proxy = Proxy::new(cfg, epoch_rx);
+        let metrics = proxy.metrics();
+        let listener = proxy.bind().await?;
+        let local_addr = listener.local_addr()?;
+
+        let inner = Arc::new(Inner {
+            settings: RwLock::new(settings),
+            snapshot: RwLock::new(snap),
+            epoch: epoch_tx,
+            stop: stop_tx,
+            events,
+            metrics,
+            last_hop: RwLock::new(None),
+            persisted_path: paths::state_file(),
+        });
+
+        let agent = Agent { inner };
+
+        {
+            let stop = stop_rx.clone();
+            tokio::spawn(async move { proxy.serve(listener, stop).await });
+        }
+
+        agent.clone().spawn_status_loop(stop_rx.clone());
+        agent.clone().spawn_watch_loop(stop_rx);
+
+        {
+            let mut s = agent.inner.snapshot.write().await;
+            s.running = true;
+            s.proxy_port = local_addr.port();
+            s.updated_at = now_ms();
+        }
+
+        tracing::info!(port = local_addr.port(), "hoppr listening");
+        Ok((agent, local_addr))
+    }
+
+    pub fn subscribe(&self) -> broadcast::Receiver<Snapshot> {
+        self.inner.events.subscribe()
+    }
+
+    pub async fn snapshot(&self) -> Snapshot {
+        self.inner.snapshot.read().await.clone()
+    }
+
+    pub async fn settings(&self) -> Settings {
+        self.inner.settings.read().await.clone()
+    }
+
+    pub async fn stop(&self) {
+        let _ = self.inner.stop.send(true);
+        let mut s = self.inner.snapshot.write().await;
+        s.running = false;
+    }
+
+    async fn publish(&self, snap: Snapshot) {
+        let _ = self.inner.events.send(snap);
+    }
+
+    /// Pull live facts from the daemon and the upstream probe.
+    pub async fn refresh(&self) {
+        let settings = self.settings().await;
+        let warp = WarpCli::discover();
+
+        let mut snap = self.inner.snapshot.read().await.clone();
+
+        if let Ok(w) = &warp {
+            if snap.warp_version.is_none() {
+                snap.warp_version = w.version().await.ok();
+            }
+            if let Ok(st) = w.status().await {
+                snap.warp_connected = st.connected;
+            }
+        }
+
+        snap.wired = opencode::status().wired;
+        snap.allowlist_only = settings.allowlist_only;
+        snap.proxy_port = settings.hoppr_proxy_port;
+
+        let m = &self.inner.metrics;
+        snap.metrics = MetricsView {
+            accepted: m.accepted.load(Ordering::Relaxed),
+            tunnels: m.tunnels.load(Ordering::Relaxed),
+            refused_host: m.refused_host.load(Ordering::Relaxed),
+            upstream_errors: m.upstream_errors.load(Ordering::Relaxed),
+            bytes_up: m.bytes_up.load(Ordering::Relaxed),
+            bytes_down: m.bytes_down.load(Ordering::Relaxed),
+        };
+
+        if let Some(last) = *self.inner.last_hop.read().await {
+            let elapsed = last.elapsed().as_secs();
+            snap.cooldown_remaining = settings.hop_cooldown_secs.saturating_sub(elapsed);
+        } else {
+            snap.cooldown_remaining = 0;
+        }
+
+        snap.updated_at = now_ms();
+        *self.inner.snapshot.write().await = snap.clone();
+        self.publish(snap).await;
+    }
+
+    /// Ask WARP for a different /64.
+    ///
+    /// Nothing here trusts the daemon's own word. The only proof of a hop is
+    /// that the address the internet reports has changed.
+    pub async fn hop(&self) -> Result<HopReport> {
+        let started = Instant::now();
+        let settings = self.settings().await;
+        let warp = WarpCli::discover()?;
+
+        {
+            let mut s = self.inner.snapshot.write().await;
+            s.last_error = None;
+        }
+
+        let before = egress::probe(
+            format!("127.0.0.1:{}", settings.warp_proxy_port)
+                .parse()
+                .unwrap(),
+        )
+        .await
+        .ok();
+
+        warp.ensure_proxy_mode(settings.warp_proxy_port).await?;
+
+        let mut attempts = 0u32;
+        let mut after = None;
+        let mut last_err: Option<HopprError> = None;
+
+        while attempts < 3 {
+            attempts += 1;
+            warp.reconnect().await?;
+
+            match egress::probe(
+                format!("127.0.0.1:{}", settings.warp_proxy_port)
+                    .parse()
+                    .unwrap(),
+            )
+            .await
+            {
+                Ok(e) => {
+                    let moved = match &before {
+                        Some(b) => egress::moved_from(b, &e),
+                        None => true,
+                    };
+                    if moved {
+                        after = Some(e);
+                        break;
+                    }
+                    if settings.rotate_on_stale {
+                        tracing::info!(attempt = attempts, "egress did not move, rotating again");
+                        warp.rotate_egress().await?;
+                        tokio::time::sleep(Duration::from_millis(1500)).await;
+                        if let Ok(e2) = egress::probe(
+                            format!("127.0.0.1:{}", settings.warp_proxy_port)
+                                .parse()
+                                .unwrap(),
+                        )
+                        .await
+                        {
+                            if egress::moved_from(&e, &e2) {
+                                after = Some(e2);
+                                break;
+                            }
+                        }
+                    }
+                    after = Some(e);
+                }
+                Err(e) => last_err = Some(e),
+            }
+        }
+
+        // Live tunnels are bound to the old /64 — drop them.
+        let next = *self.inner.epoch.borrow() + 1;
+        let _ = self.inner.epoch.send(next);
+
+        let ms = started.elapsed().as_millis() as u64;
+        *self.inner.last_hop.write().await = Some(Instant::now());
+
+        let moved = match (&before, &after) {
+            (Some(b), Some(a)) => egress::moved_from(b, a),
+            _ => false,
+        };
+
+        {
+            let mut snap = self.inner.snapshot.write().await;
+            snap.hops += 1;
+            snap.last_hop_ms = ms;
+            snap.last_hop_at = now_ms();
+            if let Some(a) = &after {
+                snap.egress = Some(a.clone());
+            }
+            if let Some(e) = &last_err {
+                snap.last_error = Some(e.to_string());
+            }
+            snap.updated_at = now_ms();
+        }
+        self.refresh().await;
+
+        Ok(HopReport {
+            ok: after.is_some(),
+            before: before.as_ref().map(|e| e.ip.clone()),
+            after: after.as_ref().map(|e| e.ip.clone()),
+            moved,
+            ms,
+            message: match (&before, &after) {
+                (Some(_), Some(_)) if moved => "new egress".into(),
+                (Some(_), Some(_)) => "connected, address unchanged".into(),
+                (_, Some(_)) => "connected".into(),
+                _ => last_err
+                    .map(|e| e.to_string())
+                    .unwrap_or_else(|| "hop failed".into()),
+            },
+        })
+    }
+
+    /// Clear the client-side flag and send `continue` to the last session.
+    pub async fn resume_last(&self, session: Option<String>) -> Result<resume::RunResult> {
+        let settings = self.settings().await;
+        let opencode_bin = paths::find_opencode().ok_or(HopprError::OpenCodeMissing)?;
+
+        let cleared = resume::clear_any_limit()?;
+        tracing::info!(deleted = cleared.deleted, db = ?cleared.database, "cleared limit rows");
+
+        let session_id = match session {
+            Some(s) => s,
+            None => recover_session(&self.inner.snapshot.read().await.log_path)
+                .ok_or_else(|| HopprError::Other("no session id found in the log".into()))?,
+        };
+
+        let url = format!("http://127.0.0.1:{}", settings.hoppr_proxy_port);
+        resume::continue_session(&opencode_bin, &session_id, &url, None).await
+    }
+
+    fn spawn_status_loop(self, mut stop: watch::Receiver<bool>) {
+        tokio::spawn(async move {
+            let mut last_egress = Instant::now() - EGRESS_TICK;
+
+            loop {
+                tokio::select! {
+                    _ = tokio::time::sleep(STATUS_TICK) => {}
+                    _ = stop.changed() => { if *stop.borrow() { break; } continue; }
+                }
+
+                self.refresh().await;
+
+                let stale = last_egress.elapsed() >= EGRESS_TICK;
+                let missing = self.inner.snapshot.read().await.egress.is_none();
+
+                if stale || missing {
+                    let settings = self.settings().await;
+                    let addr = format!("127.0.0.1:{}", settings.warp_proxy_port);
+                    if let Ok(a) = addr.parse() {
+                        if let Ok(e) = egress::probe(a).await {
+                            let mut snap = self.inner.snapshot.write().await;
+                            snap.egress = Some(e);
+                        }
+                    }
+                    last_egress = Instant::now();
+                }
+            }
+            tracing::info!("status loop stopped");
+        });
+    }
+
+    fn spawn_watch_loop(self, mut stop: watch::Receiver<bool>) {
+        tokio::spawn(async move {
+            let log_path = paths::opencode_log();
+            let mut tailer = Tailer::new(&log_path);
+            let _ = tailer.start_at_end();
+
+            let mut last_session: Option<String> = None;
+            let mut incidents = 0u64;
+
+            loop {
+                tokio::select! {
+                    _ = tokio::time::sleep(LOG_TICK) => {}
+                    _ = stop.changed() => { if *stop.borrow() { break; } continue; }
+                }
+
+                let lines = match tailer.poll() {
+                    Ok(l) => l,
+                    Err(e) => {
+                        tracing::debug!(error = %e, "log poll failed");
+                        continue;
+                    }
+                };
+
+                let mut hit_limit = false;
+                for line in &lines {
+                    match &line.signal {
+                        Signal::FreeLimit => hit_limit = true,
+                        Signal::Session(id) => last_session = Some(id.clone()),
+                        Signal::Other => {}
+                    }
+                }
+
+                if !hit_limit {
+                    continue;
+                }
+
+                incidents += 1;
+                {
+                    let mut s = self.inner.snapshot.write().await;
+                    s.incidents = incidents;
+                    s.last_error = Some("free limit reached".into());
+                }
+                tracing::warn!("free limit detected in log");
+
+                let settings = self.settings().await;
+                if !settings.auto_hop {
+                    continue;
+                }
+
+                let cooled = {
+                    let last = *self.inner.last_hop.read().await;
+                    match last {
+                        Some(t) => t.elapsed().as_secs() >= settings.hop_cooldown_secs,
+                        None => true,
+                    }
+                };
+                if !cooled {
+                    tracing::info!("hop skipped: cooldown");
+                    continue;
+                }
+
+                match self.hop().await {
+                    Ok(r) => {
+                        tracing::info!(moved = r.moved, ms = r.ms, "hop complete");
+                        if let Some(session) = last_session.clone() {
+                            tokio::time::sleep(Duration::from_millis(1200)).await;
+                            match self.resume_last(Some(session)).await {
+                                Ok(run) => tracing::info!(
+                                    ok = run.ok,
+                                    ms = run.elapsed_ms,
+                                    "continue sent"
+                                ),
+                                Err(e) => tracing::warn!(error = %e, "continue failed"),
+                            }
+                        }
+                    }
+                    Err(e) => tracing::warn!(error = %e, "hop failed"),
+                }
+            }
+            tracing::info!("watch loop stopped");
+        });
+    }
+
+    pub async fn persist(&self) {
+        let settings = self.settings().await;
+        let snap = self.inner.snapshot.read().await.clone();
+        let runtime = Runtime {
+            hops: snap.hops,
+            last_hop_ms: snap.last_hop_ms,
+            last_hop_at: snap.last_hop_at,
+            egress_ipv4: snap.egress.as_ref().and_then(|e| e.ipv4.clone()),
+            egress_ipv6: snap.egress.as_ref().and_then(|e| e.ipv6.clone()),
+            last_error: snap.last_error.clone(),
+            started_at: snap.started_at,
+        };
+        let p = Persisted { settings, runtime };
+        if let Err(e) = crate::state::save(&self.inner.persisted_path, &p) {
+            tracing::warn!(error = %e, "could not persist state");
+        }
+    }
+}
+
+/// Find the most recent `ses_` id in the tail of the log.
+pub fn recover_session(log_path: &str) -> Option<String> {
+    let text = std::fs::read_to_string(log_path).ok()?;
+    let mut found = None;
+    for line in text.lines().rev().take(4000) {
+        if let Some(id) = crate::watch::extract_session(line) {
+            found = Some(id);
+            break;
+        }
+    }
+    found
+}

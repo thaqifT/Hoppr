@@ -1,0 +1,24 @@
+[package]
+name = "hoppr-desktop"
+version = "0.1.0"
+description = "Hoppr — move OpenCode's egress, clear the lock, send continue"
+edition = "2021"
+rust-version = "1.77"
+
+[lib]
+name = "hoppr_desktop_lib"
+crate-type = ["staticlib", "cdylib", "rlib"]
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+tauri = { version = "2", features = ["tray-icon", "image-png"] }
+tauri-plugin-single-instance = "2"
+tauri-plugin-autostart = "2"
+hoppr-core = { path = "../../../crates/hoppr-core" }
+serde = { workspace = true }
+serde_json = { workspace = true }
+tokio = { workspace = true }
+tracing = { workspace = true }
+tracing-subscriber = { workspace = true }

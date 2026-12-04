@@ -1,0 +1,102 @@
+//! Persistent settings and runtime counters.
+//!
+//! Deliberately JSON on disk rather than a database: it is four hundred bytes,
+//! a human can fix it with a text editor, and there is no migration story to
+//! maintain. Writes are atomic (temp file, fsync, rename) so a crash mid-write
+//! can never leave a truncated file behind.
+
+use std::path::Path;
+use std::time::{SystemTime, UNIX_EPOCH};
+
+use serde::{Deserialize, Serialize};
+
+use crate::error::Result;
+
+pub fn now_ms() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_millis() as u64)
+        .unwrap_or(0)
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Settings {
+    /// Port the WARP client exposes its SOCKS5 listener on.
+    pub warp_proxy_port: u16,
+    /// Port Hoppr's own CONNECT proxy listens on.
+    pub hoppr_proxy_port: u16,
+    /// When true only OpenCode hosts are relayed; everything else is refused.
+    pub allowlist_only: bool,
+    /// Hop automatically when a free-limit line is seen in the log.
+    pub auto_hop: bool,
+    /// Minimum seconds between two automatic hops.
+    pub hop_cooldown_secs: u64,
+    /// Spend a registration refresh if a rotate does not move the egress IP.
+    pub rotate_on_stale: bool,
+    /// Hide the window instead of quitting when the close button is used.
+    pub hide_on_close: bool,
+    /// Start the agent at login.
+    pub launch_at_login: bool,
+}
+
+impl Default for Settings {
+    fn default() -> Self {
+        Self {
+            warp_proxy_port: 40000,
+            hoppr_proxy_port: 41987,
+            allowlist_only: true,
+            auto_hop: true,
+            hop_cooldown_secs: 20,
+            rotate_on_stale: true,
+            hide_on_close: true,
+            launch_at_login: false,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Runtime {
+    pub hops: u64,
+    pub last_hop_ms: u64,
+    pub last_hop_at: u64,
+    pub egress_ipv4: Option<String>,
+    pub egress_ipv6: Option<String>,
+    pub last_error: Option<String>,
+    pub started_at: u64,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct Persisted {
+    pub settings: Settings,
+    pub runtime: Runtime,
+}
+
+/// Load settings, or hand back defaults if the file is missing or corrupt.
+///
+/// A corrupt settings file is not an error worth crashing over — it is a user
+/// who edited JSON by hand. Take the defaults, overwrite on next save.
+pub fn load(path: &Path) -> Persisted {
+    match std::fs::read_to_string(path) {
+        Ok(text) => serde_json::from_str(&text).unwrap_or_default(),
+        Err(_) => Persisted::default(),
+    }
+}
+
+/// Atomic write: temp file in the same directory, fsync, rename over target.
+pub fn save(path: &Path, value: &Persisted) -> Result<()> {
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent)?;
+    }
+    let tmp = path.with_extension("json.tmp");
+    let text = serde_json::to_string_pretty(value)?;
+    {
+        use std::io::Write;
+        let mut f = std::fs::File::create(&tmp)?;
+        f.write_all(text.as_bytes())?;
+        f.sync_all()?;
+    }
+    std::fs::rename(&tmp, path)?;
+    Ok(())
+}

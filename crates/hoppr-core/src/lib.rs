@@ -1,0 +1,14 @@
+﻿pub mod agent;
+pub mod doctor;
+pub mod egress;
+pub mod error;
+pub mod opencode;
+pub mod paths;
+pub mod proxy;
+pub mod resume;
+pub mod socks5;
+pub mod state;
+pub mod warp;
+pub mod watch;
+
+pub use error::{HopprError, Result};

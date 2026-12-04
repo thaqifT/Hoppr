@@ -1,0 +1,524 @@
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use hoppr_core::agent::{Agent, Snapshot};
+use hoppr_core::doctor::{self, Check};
+use hoppr_core::state::{load, save, Settings};
+use hoppr_core::{opencode, paths};
+use serde::Serialize;
+use tauri::image::Image;
+use tauri::menu::{Menu, MenuItem, PredefinedMenuItem, Submenu};
+use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
+use tauri::{AppHandle, Emitter, Manager, State, WebviewUrl, WebviewWindowBuilder};
+use tauri_plugin_autostart::MacosLauncher;
+
+struct Shared {
+    agent: Mutex<Option<Agent>>,
+    settings: Mutex<Settings>,
+    start_error: Mutex<Option<String>>,
+}
+
+type SharedState<'a> = State<'a, Arc<Shared>>;
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Tone {
+    Green,
+    Amber,
+    Grey,
+}
+
+fn tray_image(tone: Tone) -> Image<'static> {
+    const S: u32 = 32;
+    let (r, g, b) = match tone {
+        Tone::Green => (61u8, 220u8, 132u8),
+        Tone::Amber => (240u8, 165u8, 42u8),
+        Tone::Grey => (140u8, 147u8, 162u8),
+    };
+    let centre = (S as f32 - 1.0) / 2.0;
+    let radius = 12.5f32;
+    let mut rgba = vec![0u8; (S * S * 4) as usize];
+
+    for y in 0..S {
+        for x in 0..S {
+            let dx = x as f32 - centre;
+            let dy = y as f32 - centre;
+            let d = (dx * dx + dy * dy).sqrt();
+            let alpha = ((radius - d).clamp(0.0, 1.0) * 255.0) as u8;
+            let i = ((y * S + x) * 4) as usize;
+            rgba[i] = r;
+            rgba[i + 1] = g;
+            rgba[i + 2] = b;
+            rgba[i + 3] = alpha;
+        }
+    }
+
+    Image::new_owned(rgba, S, S)
+}
+
+async fn snapshot_of(shared: &Shared) -> Snapshot {
+    let agent = shared.agent.lock().ok().and_then(|g| g.clone());
+    match agent {
+        Some(a) => a.snapshot().await,
+        None => Snapshot {
+            platform: std::env::consts::OS.to_string(),
+            version: env!("CARGO_PKG_VERSION").to_string(),
+            log_path: paths::opencode_log().display().to_string(),
+            last_error: shared.start_error.lock().ok().and_then(|g| g.clone()),
+            ..Snapshot::default()
+        },
+    }
+}
+
+#[tauri::command]
+async fn get_snapshot(shared: SharedState<'_>) -> Result<Snapshot, String> {
+    Ok(snapshot_of(&shared).await)
+}
+
+#[tauri::command]
+async fn hop_now(shared: SharedState<'_>) -> Result<serde_json::Value, String> {
+    let agent = shared
+        .agent
+        .lock()
+        .map_err(|_| "state poisoned".to_string())?
+        .clone()
+        .ok_or_else(|| "agent is not running".to_string())?;
+
+    let report = agent.hop().await.map_err(|e| e.to_string())?;
+    agent.persist().await;
+    serde_json::to_value(report).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+async fn run_doctor(shared: SharedState<'_>) -> Result<Vec<Check>, String> {
+    let settings = shared
+        .settings
+        .lock()
+        .map_err(|_| "state poisoned".to_string())?
+        .clone();
+    Ok(doctor::run(&settings).await)
+}
+
+#[tauri::command]
+async fn save_settings(shared: SharedState<'_>, settings: Settings) -> Result<(), String> {
+    let path = paths::state_file();
+    let mut persisted = load(&path);
+    persisted.settings = settings.clone();
+
+    *shared
+        .settings
+        .lock()
+        .map_err(|_| "state poisoned".to_string())? = settings.clone();
+
+    save(&path, &persisted).map_err(|e| e.to_string())?;
+    Ok(())
+}
+
+#[tauri::command]
+async fn wire_opencode(shared: SharedState<'_>) -> Result<Vec<String>, String> {
+    let settings = shared
+        .settings
+        .lock()
+        .map_err(|_| "state poisoned".to_string())?
+        .clone();
+    let url = format!("http://127.0.0.1:{}", settings.hoppr_proxy_port);
+    let touched = opencode::wire(&url).map_err(|e| e.to_string())?;
+    Ok(touched
+        .into_iter()
+        .map(|p| p.display().to_string())
+        .collect())
+}
+
+#[tauri::command]
+async fn unwire_opencode() -> Result<Vec<String>, String> {
+    let touched = opencode::unwire().map_err(|e| e.to_string())?;
+    Ok(touched
+        .into_iter()
+        .map(|p| p.display().to_string())
+        .collect())
+}
+
+#[tauri::command]
+async fn resume_last(shared: SharedState<'_>) -> Result<String, String> {
+    let agent = shared
+        .agent
+        .lock()
+        .map_err(|_| "state poisoned".to_string())?
+        .clone()
+        .ok_or_else(|| "agent is not running".to_string())?;
+
+    let run = agent.resume_last(None).await.map_err(|e| e.to_string())?;
+
+    Ok(format!(
+        "continue sent — exit {} in {} ms",
+        run.exit_code
+            .map(|c| c.to_string())
+            .unwrap_or_else(|| "?".into()),
+        run.elapsed_ms
+    ))
+}
+
+#[tauri::command]
+async fn tail_log(lines: usize) -> Result<Vec<String>, String> {
+    let path = paths::opencode_log();
+    let text = match std::fs::read_to_string(&path) {
+        Ok(t) => t,
+        Err(_) => return Ok(Vec::new()),
+    };
+
+    let take = lines.clamp(1, 2000);
+    let mut out: Vec<String> = text
+        .lines()
+        .rev()
+        .take(take)
+        .map(|l| l.to_string())
+        .collect();
+    out.reverse();
+    Ok(out)
+}
+
+#[derive(Serialize)]
+struct PlatformInfo {
+    os: &'static str,
+    arch: &'static str,
+    version: &'static str,
+}
+
+#[tauri::command]
+async fn platform_info() -> PlatformInfo {
+    PlatformInfo {
+        os: std::env::consts::OS,
+        arch: std::env::consts::ARCH,
+        version: env!("CARGO_PKG_VERSION"),
+    }
+}
+
+#[tauri::command]
+async fn open_data_dir() -> Result<(), String> {
+    let dir = paths::data_dir();
+    std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+
+    #[cfg(target_os = "windows")]
+    let mut cmd = std::process::Command::new("explorer");
+    #[cfg(target_os = "macos")]
+    let mut cmd = std::process::Command::new("open");
+    #[cfg(all(unix, not(target_os = "macos")))]
+    let mut cmd = std::process::Command::new("xdg-open");
+
+    cmd.arg(&dir);
+    cmd.spawn().map_err(|e| e.to_string())?;
+    Ok(())
+}
+
+#[tauri::command]
+async fn quit_app(app: AppHandle) {
+    app.exit(0);
+}
+
+fn show_main(app: &AppHandle) {
+    if let Some(w) = app.get_webview_window("main") {
+        let _ = w.show();
+        let _ = w.unminimize();
+        let _ = w.set_focus();
+    }
+}
+
+fn jump(app: &AppHandle, view: &str) {
+    show_main(app);
+    let _ = app.emit("navigate", view.to_string());
+}
+
+pub fn run() {
+    tracing_subscriber::fmt()
+        .with_env_filter(
+            tracing_subscriber::EnvFilter::try_from_default_env()
+                .unwrap_or_else(|_| "hoppr_core=info,hoppr_desktop_lib=info".into()),
+        )
+        .init();
+
+    let shared = Arc::new(Shared {
+        agent: Mutex::new(None),
+        settings: Mutex::new(Settings::default()),
+        start_error: Mutex::new(None),
+    });
+
+    tauri::Builder::default()
+        .plugin(tauri_plugin_single_instance::init(|app, _argv, _cwd| {
+            show_main(app);
+        }))
+        .plugin(tauri_plugin_autostart::init(
+            MacosLauncher::LaunchAgent,
+            Some(vec!["--hidden"]),
+        ))
+        .manage(shared.clone())
+        .invoke_handler(tauri::generate_handler![
+            get_snapshot,
+            hop_now,
+            run_doctor,
+            save_settings,
+            wire_opencode,
+            unwire_opencode,
+            resume_last,
+            tail_log,
+            platform_info,
+            open_data_dir,
+            quit_app,
+        ])
+        .on_menu_event(|app, event| {
+            let id = event.id().as_ref().to_string();
+            match id.as_str() {
+                "quit" => app.exit(0),
+                "show" | "status" => jump(app, "status"),
+                "settings" => jump(app, "settings"),
+                "activity" => jump(app, "activity"),
+                "hop" | "resume" | "doctor" => {
+                    let app = app.clone();
+                    let shared = app.state::<Arc<Shared>>().inner().clone();
+                    tauri::async_runtime::spawn(async move {
+                        match id.as_str() {
+                            "hop" => {
+                                if let Some(agent) =
+                                    shared.agent.lock().ok().and_then(|g| g.clone())
+                                {
+                                    let _ = agent.hop().await;
+                                    agent.persist().await;
+                                    let _ = app.emit("state", snapshot_of(&shared).await);
+                                }
+                            }
+                            "resume" => {
+                                if let Some(agent) =
+                                    shared.agent.lock().ok().and_then(|g| g.clone())
+                                {
+                                    let _ = agent.resume_last(None).await;
+                                }
+                            }
+                            _ => {
+                                let settings = shared
+                                    .settings
+                                    .lock()
+                                    .map(|g| g.clone())
+                                    .unwrap_or_default();
+                                let _ = doctor::run(&settings).await;
+                                jump(&app, "status");
+                            }
+                        }
+                    });
+                }
+                _ => {}
+            }
+        })
+        .setup(move |app| {
+            let handle = app.handle().clone();
+            let persisted = load(&paths::state_file());
+            *shared.settings.lock().unwrap() = persisted.settings.clone();
+
+            // The proxy and the watcher come up before the window, so the very
+            // first paint already has a real address instead of a spinner.
+            match tauri::async_runtime::block_on(Agent::start(persisted.settings.clone())) {
+                Ok((agent, _addr)) => {
+                    *shared.agent.lock().unwrap() = Some(agent);
+                }
+                Err(e) => {
+                    tracing::warn!(error = %e, "agent failed to start");
+                    *shared.start_error.lock().unwrap() = Some(e.to_string());
+                }
+            }
+
+            build_menu(&handle)?;
+            build_tray(&handle, &shared)?;
+            build_window(&handle, &shared)?;
+            start_broadcast(handle.clone(), shared.clone());
+
+            let hidden = std::env::args().any(|a| a == "--hidden");
+            if !hidden {
+                if let Some(w) = handle.get_webview_window("main") {
+                    let _ = w.show();
+                    let _ = w.set_focus();
+                }
+            }
+
+            Ok(())
+        })
+        .build(tauri::generate_context!())
+        .expect("error while building Hoppr")
+        .run(|_app, event| {
+            if let tauri::RunEvent::ExitRequested { api, .. } = event {
+                // The tray keeps the app alive; only an explicit Quit exits.
+                api.prevent_exit();
+            }
+        });
+}
+
+fn build_menu(app: &AppHandle) -> tauri::Result<()> {
+    let app_menu = Submenu::with_items(
+        app,
+        "Hoppr",
+        true,
+        &[
+            &MenuItem::with_id(app, "about", "About Hoppr", true, None::<&str>)?,
+            &PredefinedMenuItem::separator(app)?,
+            &MenuItem::with_id(app, "settings", "Settings…", true, Some("CmdOrCtrl+,"))?,
+            &PredefinedMenuItem::separator(app)?,
+            &PredefinedMenuItem::hide(app, None)?,
+            &PredefinedMenuItem::separator(app)?,
+            &MenuItem::with_id(app, "quit", "Quit Hoppr", true, Some("CmdOrCtrl+Q"))?,
+        ],
+    )?;
+
+    let conn_menu = Submenu::with_items(
+        app,
+        "Connection",
+        true,
+        &[
+            &MenuItem::with_id(app, "hop", "Hop Now", true, Some("CmdOrCtrl+Shift+H"))?,
+            &MenuItem::with_id(
+                app,
+                "resume",
+                "Send Continue",
+                true,
+                Some("CmdOrCtrl+Shift+R"),
+            )?,
+            &PredefinedMenuItem::separator(app)?,
+            &MenuItem::with_id(app, "doctor", "Run Doctor", true, None::<&str>)?,
+        ],
+    )?;
+
+    let view_menu = Submenu::with_items(
+        app,
+        "View",
+        true,
+        &[
+            &MenuItem::with_id(app, "status", "Status", true, Some("CmdOrCtrl+1"))?,
+            &MenuItem::with_id(app, "activity", "Activity", true, Some("CmdOrCtrl+2"))?,
+            &MenuItem::with_id(app, "settings", "Settings", true, Some("CmdOrCtrl+3"))?,
+        ],
+    )?;
+
+    let menu = Menu::with_items(app, &[&app_menu, &conn_menu, &view_menu])?;
+    app.set_menu(menu)?;
+    Ok(())
+}
+
+fn build_tray(app: &AppHandle, shared: &Arc<Shared>) -> tauri::Result<()> {
+    let hop = MenuItem::with_id(app, "hop", "Hop Now", true, None::<&str>)?;
+    let status = MenuItem::with_id(app, "status", "Open Hoppr", true, None::<&str>)?;
+    let resume = MenuItem::with_id(app, "resume", "Send Continue", true, None::<&str>)?;
+    let quit = MenuItem::with_id(app, "quit", "Quit", true, None::<&str>)?;
+    let menu = Menu::with_items(app, &[&hop, &status, &resume, &quit])?;
+
+    let _ = shared;
+
+    TrayIconBuilder::with_id("main")
+        .icon(tray_image(Tone::Grey))
+        .tooltip("Hoppr")
+        .menu(&menu)
+        .show_menu_on_left_click(false)
+        .on_menu_event(|app, event| {
+            let id = event.id().as_ref().to_string();
+            match id.as_str() {
+                "quit" => app.exit(0),
+                "status" => show_main(app),
+                "hop" | "resume" => {
+                    let app = app.clone();
+                    let shared = app.state::<Arc<Shared>>().inner().clone();
+                    tauri::async_runtime::spawn(async move {
+                        if let Some(agent) = shared.agent.lock().ok().and_then(|g| g.clone()) {
+                            if id == "hop" {
+                                let _ = agent.hop().await;
+                                agent.persist().await;
+                            } else {
+                                let _ = agent.resume_last(None).await;
+                            }
+                            let _ = app.emit("state", snapshot_of(&shared).await);
+                        }
+                    });
+                }
+                _ => {}
+            }
+        })
+        .on_tray_icon_event(|tray, event| {
+            if let TrayIconEvent::Click {
+                button: MouseButton::Left,
+                button_state: MouseButtonState::Up,
+                ..
+            } = event
+            {
+                show_main(tray.app_handle());
+            }
+        })
+        .build(app)?;
+
+    Ok(())
+}
+
+fn build_window(app: &AppHandle, shared: &Arc<Shared>) -> tauri::Result<()> {
+    let builder = WebviewWindowBuilder::new(app, "main", WebviewUrl::App("index.html".into()))
+        .title("Hoppr")
+        .inner_size(760.0, 540.0)
+        .min_inner_size(640.0, 440.0)
+        .resizable(true)
+        .visible(false)
+        .center()
+        .theme(Some(tauri::Theme::Dark))
+        .background_color(tauri::window::Color(15, 17, 22, 255));
+
+    #[cfg(target_os = "macos")]
+    let builder = builder
+        .decorations(true)
+        .title_bar_style(tauri::TitleBarStyle::Overlay)
+        .hidden_title(true)
+        .traffic_light_position(tauri::LogicalPosition::new(14.0, 20.0));
+
+    #[cfg(not(target_os = "macos"))]
+    let builder = builder.decorations(false);
+
+    let window = builder.build()?;
+
+    // Closing the window hides it. Quitting is the menu's job. This is the
+    // single biggest difference between an app and a tab.
+    let hide_on_close = Arc::clone(shared);
+    let w = window.clone();
+    window.on_window_event(move |event| {
+        if let tauri::WindowEvent::CloseRequested { api, .. } = event {
+            let hide = hide_on_close
+                .settings
+                .lock()
+                .map(|s| s.hide_on_close)
+                .unwrap_or(true);
+            if hide {
+                api.prevent_close();
+                let _ = w.hide();
+            }
+        }
+    });
+
+    Ok(())
+}
+
+fn start_broadcast(app: AppHandle, shared: Arc<Shared>) {
+    tauri::async_runtime::spawn(async move {
+        let mut last = Tone::Grey;
+        loop {
+            tokio::time::sleep(Duration::from_secs(1)).await;
+
+            let snap = snapshot_of(&shared).await;
+            let _ = app.emit("state", &snap);
+
+            let tone = if !snap.running {
+                Tone::Grey
+            } else if snap.warp_connected {
+                Tone::Green
+            } else {
+                Tone::Amber
+            };
+
+            if tone != last {
+                if let Some(tray) = app.tray_by_id("main") {
+                    let _ = tray.set_icon(Some(tray_image(tone)));
+                }
+                last = tone;
+            }
+        }
+    });
+}

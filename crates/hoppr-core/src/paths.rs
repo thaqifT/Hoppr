@@ -1,0 +1,289 @@
+//! Every platform-specific path lives here and nowhere else.
+//!
+//! Three `cfg` branches per function is cheaper than a dependency on `dirs`
+//! and keeps the macOS/Windows split visible in one screen of code.
+
+use std::path::{Path, PathBuf};
+
+/// `%USERPROFILE%` on Windows, `$HOME` everywhere else.
+pub fn home() -> PathBuf {
+    #[cfg(windows)]
+    {
+        if let Some(p) = std::env::var_os("USERPROFILE") {
+            return PathBuf::from(p);
+        }
+    }
+    #[cfg(not(windows))]
+    {
+        if let Some(p) = std::env::var_os("HOME") {
+            return PathBuf::from(p);
+        }
+    }
+    PathBuf::from(".")
+}
+
+/// Where settings, state and the agent marker live.
+///
+/// Windows: `%LOCALAPPDATA%\Hoppr`
+/// macOS:   `~/Library/Application Support/Hoppr`
+/// Linux:   `~/.local/share/hoppr`
+pub fn data_dir() -> PathBuf {
+    #[cfg(windows)]
+    {
+        if let Some(p) = std::env::var_os("LOCALAPPDATA") {
+            return PathBuf::from(p).join("Hoppr");
+        }
+    }
+    #[cfg(target_os = "macos")]
+    {
+        return home()
+            .join("Library")
+            .join("Application Support")
+            .join("Hoppr");
+    }
+    #[cfg(all(not(windows), not(target_os = "macos")))]
+    {
+        if let Some(p) = std::env::var_os("XDG_DATA_HOME") {
+            return PathBuf::from(p).join("hoppr");
+        }
+        return home().join(".local").join("share").join("hoppr");
+    }
+    #[cfg(windows)]
+    home().join("AppData").join("Local").join("Hoppr")
+}
+
+/// Where the local log file goes. macOS expects `~/Library/Logs`.
+pub fn log_dir() -> PathBuf {
+    #[cfg(target_os = "macos")]
+    {
+        return home().join("Library").join("Logs").join("Hoppr");
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        data_dir().join("logs")
+    }
+}
+
+pub fn state_file() -> PathBuf {
+    data_dir().join("state.json")
+}
+
+pub fn settings_file() -> PathBuf {
+    data_dir().join("settings.json")
+}
+
+/// The CLI and the desktop shell both write this so only one agent runs.
+pub fn lock_file() -> PathBuf {
+    data_dir().join("agent.lock")
+}
+
+// ---------------------------------------------------------------------------
+// OpenCode locations
+// ---------------------------------------------------------------------------
+
+/// OpenCode stores its logs in the same path on every platform.
+pub fn opencode_dir() -> PathBuf {
+    home().join(".local").join("share").join("opencode")
+}
+
+pub fn opencode_log() -> PathBuf {
+    opencode_dir().join("log").join("opencode.log")
+}
+
+pub fn opencode_db() -> PathBuf {
+    opencode_dir().join("opencode.db")
+}
+
+/// The desktop app's draft store. Path differs per platform and per install
+/// generation, so callers probe the list and take the first that exists.
+pub fn drafts_candidates() -> Vec<PathBuf> {
+    let h = home();
+    let mut v = Vec::new();
+
+    #[cfg(target_os = "macos")]
+    {
+        v.push(h.join("Library/Application Support/ai.opencode.desktop/drafts.sqlite"));
+        v.push(h.join("Library/Application Support/opencode/drafts.sqlite"));
+    }
+    #[cfg(windows)]
+    {
+        if let Some(appdata) = std::env::var_os("APPDATA") {
+            let base = PathBuf::from(appdata);
+            v.push(base.join("ai.opencode.desktop").join("drafts.sqlite"));
+            v.push(base.join("opencode").join("drafts.sqlite"));
+            v.push(base.join("OpenCode").join("drafts.sqlite"));
+        }
+    }
+    #[cfg(all(not(windows), not(target_os = "macos")))]
+    {
+        if let Some(x) = std::env::var_os("XDG_CONFIG_HOME") {
+            v.push(
+                PathBuf::from(x)
+                    .join("ai.opencode.desktop")
+                    .join("drafts.sqlite"),
+            );
+        }
+        v.push(h.join(".config/ai.opencode.desktop/drafts.sqlite"));
+    }
+
+    v.push(h.join(".config/ai.opencode.desktop/drafts.sqlite"));
+    v.push(h.join(".local/share/opencode/drafts.sqlite"));
+    v
+}
+
+pub fn find_drafts_db() -> Option<PathBuf> {
+    drafts_candidates().into_iter().find(|p| p.is_file())
+}
+
+// ---------------------------------------------------------------------------
+// Binary discovery
+// ---------------------------------------------------------------------------
+
+/// PATH lookup that understands `PATHEXT` on Windows.
+///
+/// `std::process::Command` does this for us at spawn time, but we need the
+/// resolved path up front to report it in `doctor`.
+pub fn find_in_path(names: &[&str]) -> Option<PathBuf> {
+    let path = std::env::var_os("PATH")?;
+
+    #[cfg(windows)]
+    let exts: Vec<String> = {
+        let raw = std::env::var("PATHEXT").unwrap_or_else(|_| ".COM;.EXE;.BAT;.CMD".into());
+        let mut v: Vec<String> = raw
+            .split(';')
+            .filter(|s| !s.is_empty())
+            .map(|s| s.to_ascii_lowercase())
+            .collect();
+        v.push(String::new());
+        v
+    };
+    #[cfg(not(windows))]
+    let exts: Vec<String> = vec![String::new()];
+
+    for dir in std::env::split_paths(&path) {
+        if dir.as_os_str().is_empty() {
+            continue;
+        }
+        for name in names {
+            for ext in &exts {
+                let mut fname = name.to_string();
+                if !ext.is_empty() && !name.to_ascii_lowercase().ends_with(ext.as_str()) {
+                    fname.push_str(ext);
+                }
+                let candidate = dir.join(&fname);
+                if is_executable(&candidate) {
+                    return Some(candidate);
+                }
+            }
+        }
+    }
+    None
+}
+
+#[cfg(windows)]
+fn is_executable(p: &Path) -> bool {
+    p.is_file()
+}
+
+#[cfg(not(windows))]
+fn is_executable(p: &Path) -> bool {
+    use std::os::unix::fs::PermissionsExt;
+    match std::fs::metadata(p) {
+        Ok(m) => m.is_file() && (m.permissions().mode() & 0o111) != 0,
+        Err(_) => false,
+    }
+}
+
+/// The WARP client ships `warp-cli` inside its install directory, which is
+/// not on PATH on any platform. Probe the known homes first.
+pub fn warp_cli_candidates() -> Vec<PathBuf> {
+    let mut v = Vec::new();
+
+    #[cfg(windows)]
+    {
+        if let Some(pf) = std::env::var_os("ProgramFiles") {
+            v.push(PathBuf::from(pf).join("Cloudflare/Cloudflare WARP/warp-cli.exe"));
+        }
+        if let Some(pf86) = std::env::var_os("ProgramFiles(x86)") {
+            v.push(PathBuf::from(pf86).join("Cloudflare/Cloudflare WARP/warp-cli.exe"));
+        }
+        if let Some(lad) = std::env::var_os("LOCALAPPDATA") {
+            v.push(PathBuf::from(lad).join("Cloudflare/Cloudflare WARP/warp-cli.exe"));
+        }
+    }
+    #[cfg(target_os = "macos")]
+    {
+        v.push(PathBuf::from(
+            "/Applications/Cloudflare WARP.app/Contents/Resources/warp-cli",
+        ));
+        v.push(home().join("Applications/Cloudflare WARP.app/Contents/Resources/warp-cli"));
+        v.push(PathBuf::from("/usr/local/bin/warp-cli"));
+        v.push(PathBuf::from("/opt/homebrew/bin/warp-cli"));
+    }
+    #[cfg(all(not(windows), not(target_os = "macos")))]
+    {
+        v.push(PathBuf::from("/usr/bin/warp-cli"));
+        v.push(PathBuf::from("/usr/local/bin/warp-cli"));
+    }
+
+    v
+}
+
+pub fn find_warp_cli() -> Option<PathBuf> {
+    if let Some(env) = std::env::var_os("HOPPR_WARP_BIN") {
+        let p = PathBuf::from(env);
+        if p.is_file() {
+            return Some(p);
+        }
+    }
+    if let Some(p) = warp_cli_candidates().into_iter().find(|p| p.is_file()) {
+        return Some(p);
+    }
+    find_in_path(&["warp-cli"])
+}
+
+pub fn find_opencode() -> Option<PathBuf> {
+    if let Some(env) = std::env::var_os("HOPPR_OPENCODE_BIN") {
+        let p = PathBuf::from(env);
+        if p.is_file() {
+            return Some(p);
+        }
+    }
+    find_in_path(&["opencode"]).or_else(|| {
+        let mut c = vec![
+            home().join(".opencode/bin/opencode"),
+            home().join(".local/bin/opencode"),
+            home().join(".npm-global/bin/opencode"),
+        ];
+        #[cfg(windows)]
+        {
+            if let Some(a) = std::env::var_os("APPDATA") {
+                c.push(PathBuf::from(&a).join("npm/opencode.cmd"));
+                c.push(PathBuf::from(&a).join("npm/opencode"));
+            }
+            if let Some(l) = std::env::var_os("LOCALAPPDATA") {
+                c.push(PathBuf::from(&l).join("opencode/bin/opencode.cmd"));
+            }
+        }
+        c.into_iter().find(|p| p.is_file())
+    })
+}
+
+// ---------------------------------------------------------------------------
+// Process helpers
+// ---------------------------------------------------------------------------
+
+/// A child process must not inherit our console window on Windows. Without
+/// this every `warp-cli` call flashes a black box over the desktop shell.
+pub fn hide_console(command: &mut std::process::Command) {
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        command.creation_flags(CREATE_NO_WINDOW);
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = command;
+    }
+}

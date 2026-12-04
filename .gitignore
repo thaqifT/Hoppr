@@ -1,0 +1,29 @@
+# Rust
+/target
+**/*.rs.bk
+*.pdb
+
+# Node
+node_modules
+apps/desktop/dist
+apps/desktop/.vite
+
+# Tauri generated
+apps/desktop/src-tauri/gen
+apps/desktop/src-tauri/target
+
+# Local logs and scratch
+*.log
+.app.log
+.vite.log
+
+# OS
+.DS_Store
+Thumbs.db
+desktop.ini
+
+# Editor
+.vscode/*
+!.vscode/extensions.json
+.idea
+*.swp
