@@ -18,6 +18,26 @@ export type Metrics = {
   bytes_down: number;
 };
 
+/** Totals read straight out of OpenCode's own database. */
+export type Usage = {
+  chats: number;
+  projects: number;
+  input: number;
+  output: number;
+  reasoning: number;
+  cache_read: number;
+  cache_write: number;
+  total: number;
+  cost: number;
+};
+
+/** One completed rotation. */
+export type HopRecord = {
+  at: number;
+  ms: number;
+  moved: boolean;
+};
+
 export type Snapshot = {
   running: boolean;
   platform: string;
@@ -29,17 +49,20 @@ export type Snapshot = {
   allowlist_only: boolean;
   egress: Egress | null;
   hops: number;
-  last_hop_ms: number | null;
-  last_hop_at: number | null;
+  last_hop_ms: number;
+  last_hop_at: number;
+  history: HopRecord[];
   cooldown_remaining: number;
   wired: boolean;
   wiring_path: string;
+  wiring_url: string | null;
   opencode_found: boolean;
   opencode_path: string | null;
   log_path: string;
   incidents: number;
   last_error: string | null;
   metrics: Metrics;
+  usage: Usage | null;
   started_at: number;
   updated_at: number;
 };
@@ -54,9 +77,11 @@ export type HopReport = {
   message: string;
 };
 
+export type CheckState = "Pass" | "Fail" | "Skip";
+
 export type Check = {
   name: string;
-  state: "Pass" | "Fail" | "Skip";
+  state: CheckState;
   detail: string;
   remedy: string | null;
 };
@@ -81,6 +106,7 @@ export const api = {
   wire: () => invoke<void>("wire_opencode"),
   unwire: () => invoke<void>("unwire_opencode"),
   resume: () => invoke<string>("resume_last"),
+  tailLog: (lines: number) => invoke<string[]>("tail_log", { lines }),
   openDataDir: () => invoke<void>("open_data_dir"),
   quit: () => invoke<void>("quit_app"),
 };
@@ -96,10 +122,18 @@ export function bytes(n: number): string {
   return `${(n / 1073741824).toFixed(2)} GB`;
 }
 
+export function human(n: number): string {
+  if (n >= 1e9) return `${(n / 1e9).toFixed(1)}B`;
+  if (n >= 1e6) return `${(n / 1e6).toFixed(1)}M`;
+  if (n >= 1e3) return `${(n / 1e3).toFixed(1)}K`;
+  return `${n}`;
+}
+
 export function ago(ms: number | null): string {
   if (!ms) return "never";
   const s = Math.max(0, Math.floor((Date.now() - ms) / 1000));
   if (s < 60) return `${s}s ago`;
   if (s < 3600) return `${Math.floor(s / 60)}m ago`;
-  return `${Math.floor(s / 3600)}h ago`;
+  if (s < 86400) return `${Math.floor(s / 3600)}h ago`;
+  return `${Math.floor(s / 86400)}d ago`;
 }

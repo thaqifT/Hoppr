@@ -115,7 +115,7 @@ async fn cmd_status(json: bool) -> i32 {
 
     let addr = format!("127.0.0.1:{}", s.warp_proxy_port).parse().unwrap();
     let eg = egress::probe(addr).await.ok();
-    let wiring = opencode::status();
+    let wiring = opencode::status(s.hoppr_proxy_port);
     let oc = paths::find_opencode();
 
     if json {

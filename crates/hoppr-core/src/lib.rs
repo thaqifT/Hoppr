@@ -8,6 +8,7 @@ pub mod proxy;
 pub mod resume;
 pub mod socks5;
 pub mod state;
+pub mod usage;
 pub mod warp;
 pub mod watch;
 

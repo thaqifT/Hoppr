@@ -227,7 +227,7 @@ pub async fn run(settings: &Settings) -> Vec<Check> {
     }
 
     // 9. wiring
-    let wiring = opencode::status();
+    let wiring = opencode::status(settings.hoppr_proxy_port);
     if wiring.wired {
         out.push(Check::pass(
             "service.json",

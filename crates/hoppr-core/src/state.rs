@@ -55,6 +55,15 @@ impl Default for Settings {
     }
 }
 
+/// One completed rotation, kept so the UI can show cadence rather than a
+/// single number. Bounded on write; nothing here grows without a ceiling.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct HopRecord {
+    pub at: u64,
+    pub ms: u64,
+    pub moved: bool,
+}
+
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Runtime {
@@ -65,6 +74,7 @@ pub struct Runtime {
     pub egress_ipv6: Option<String>,
     pub last_error: Option<String>,
     pub started_at: u64,
+    pub history: Vec<HopRecord>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]

@@ -19,7 +19,8 @@ use crate::opencode;
 use crate::paths;
 use crate::proxy::{Metrics, Proxy, ProxyConfig};
 use crate::resume;
-use crate::state::{now_ms, Persisted, Runtime, Settings};
+use crate::state::{now_ms, HopRecord, Persisted, Runtime, Settings};
+use crate::usage::{self, Usage};
 use crate::warp::WarpCli;
 use crate::watch::{Signal, Tailer};
 
@@ -51,22 +52,31 @@ pub struct Snapshot {
     pub hops: u64,
     pub last_hop_ms: u64,
     pub last_hop_at: u64,
+    /// Newest last. Capped so a long-running install cannot grow the state file
+    /// without a ceiling.
+    pub history: Vec<HopRecord>,
     pub cooldown_remaining: u64,
     pub wired: bool,
     pub wiring_path: String,
+    /// Whatever proxy OpenCode is actually pointed at right now, ours or not.
+    pub wiring_url: Option<String>,
     pub opencode_found: bool,
     pub opencode_path: Option<String>,
     pub log_path: String,
     pub incidents: u64,
     pub last_error: Option<String>,
     pub metrics: MetricsView,
+    /// Totals read straight out of OpenCode's own database. `None` when the
+    /// database is missing or mid-migration — the UI hides the card rather
+    /// than showing zeros as if they were real.
+    pub usage: Option<Usage>,
     pub started_at: u64,
     pub updated_at: u64,
 }
 
 impl Snapshot {
     fn new(settings: &Settings) -> Self {
-        let wiring = opencode::status();
+        let wiring = opencode::status(settings.hoppr_proxy_port);
         let oc = paths::find_opencode();
         Self {
             running: false,
@@ -81,15 +91,18 @@ impl Snapshot {
             hops: 0,
             last_hop_ms: 0,
             last_hop_at: 0,
+            history: Vec::new(),
             cooldown_remaining: 0,
             wired: wiring.wired,
             wiring_path: wiring.path.display().to_string(),
+            wiring_url: wiring.proxy_url.clone(),
             opencode_found: oc.is_some(),
             opencode_path: oc.as_ref().map(|p| p.display().to_string()),
             log_path: paths::opencode_log().display().to_string(),
             incidents: 0,
             last_error: None,
             metrics: MetricsView::default(),
+            usage: usage::read(&paths::opencode_db()),
             started_at: now_ms(),
             updated_at: now_ms(),
         }
@@ -136,6 +149,7 @@ impl Agent {
         snap.hops = persisted.runtime.hops;
         snap.last_hop_ms = persisted.runtime.last_hop_ms;
         snap.last_hop_at = persisted.runtime.last_hop_at;
+        snap.history = persisted.runtime.history.clone();
 
         let (epoch_tx, epoch_rx) = watch::channel(0u64);
         let (stop_tx, stop_rx) = watch::channel(false);
@@ -226,7 +240,9 @@ impl Agent {
             }
         }
 
-        snap.wired = opencode::status().wired;
+        let wiring = opencode::status(settings.hoppr_proxy_port);
+        snap.wired = wiring.wired;
+        snap.wiring_url = wiring.proxy_url;
         snap.allowlist_only = settings.allowlist_only;
         snap.proxy_port = settings.hoppr_proxy_port;
 
@@ -329,9 +345,15 @@ impl Agent {
 
         {
             let mut snap = self.inner.snapshot.write().await;
+            let at = now_ms();
             snap.hops += 1;
             snap.last_hop_ms = ms;
-            snap.last_hop_at = now_ms();
+            snap.last_hop_at = at;
+            snap.history.push(HopRecord { at, ms, moved });
+            let over = snap.history.len().saturating_sub(24);
+            if over > 0 {
+                snap.history.drain(0..over);
+            }
             if let Some(a) = &after {
                 snap.egress = Some(a.clone());
             }
@@ -387,14 +409,24 @@ impl Agent {
     fn spawn_status_loop(self, mut stop: watch::Receiver<bool>) {
         tokio::spawn(async move {
             let mut last_egress = Instant::now() - EGRESS_TICK;
+            let mut ticks: u32 = 0;
+            tracing::info!("status loop started");
 
             loop {
-                tokio::select! {
-                    _ = tokio::time::sleep(STATUS_TICK) => {}
-                    _ = stop.changed() => { if *stop.borrow() { break; } continue; }
-                }
-
+                // Work first, sleep second. A fresh window used to show
+                // "no address" for ten seconds because the first tick was the
+                // first thing the loop did.
                 self.refresh().await;
+                tracing::debug!(ticks, "status tick");
+
+                // The usage query opens OpenCode's 1 GB database. Once a minute
+                // is plenty for a number that only moves while a session runs.
+                ticks = ticks.wrapping_add(1);
+                if ticks == 1 || ticks % 6 == 0 {
+                    if let Some(u) = usage::read(&paths::opencode_db()) {
+                        self.inner.snapshot.write().await.usage = Some(u);
+                    }
+                }
 
                 let stale = last_egress.elapsed() >= EGRESS_TICK;
                 let missing = self.inner.snapshot.read().await.egress.is_none();
@@ -402,13 +434,25 @@ impl Agent {
                 if stale || missing {
                     let settings = self.settings().await;
                     let addr = format!("127.0.0.1:{}", settings.warp_proxy_port);
-                    if let Ok(a) = addr.parse() {
-                        if let Ok(e) = egress::probe(a).await {
-                            let mut snap = self.inner.snapshot.write().await;
-                            snap.egress = Some(e);
-                        }
+                    match addr.parse::<std::net::SocketAddr>() {
+                        Ok(a) => match egress::probe(a).await {
+                            Ok(e) => {
+                                tracing::info!(ip = %e.ip, colo = ?e.colo, "egress read");
+                                let mut snap = self.inner.snapshot.write().await;
+                                snap.egress = Some(e);
+                            }
+                            // Silent here once cost a day: the card said "no
+                            // address" with no reason anywhere in the log.
+                            Err(e) => tracing::warn!(error = %e, "egress probe failed"),
+                        },
+                        Err(e) => tracing::warn!(addr, error = %e, "egress address unparsable"),
                     }
                     last_egress = Instant::now();
+                }
+
+                tokio::select! {
+                    _ = tokio::time::sleep(STATUS_TICK) => {}
+                    _ = stop.changed() => { if *stop.borrow() { break; } }
                 }
             }
             tracing::info!("status loop stopped");
@@ -509,6 +553,7 @@ impl Agent {
             egress_ipv6: snap.egress.as_ref().and_then(|e| e.ipv6.clone()),
             last_error: snap.last_error.clone(),
             started_at: snap.started_at,
+            history: snap.history.clone(),
         };
         let p = Persisted { settings, runtime };
         if let Err(e) = crate::state::save(&self.inner.persisted_path, &p) {

@@ -173,7 +173,7 @@ pub struct Wiring {
     pub proxy_url: Option<String>,
 }
 
-pub fn status() -> Wiring {
+pub fn status(port: u16) -> Wiring {
     let path = service_path();
     let value = read_json(&path);
     let url = value
@@ -182,9 +182,11 @@ pub fn status() -> Wiring {
         .and_then(Value::as_str)
         .map(|s| s.to_string());
 
+    // "Wired" means *this* Hoppr carries OpenCode, not merely that some
+    // localhost proxy does. Another tool on another port is not our wiring.
     let wired = url
         .as_deref()
-        .map(|u| u.starts_with("http://127.0.0.1:"))
+        .map(|u| u.trim() == format!("http://127.0.0.1:{port}"))
         .unwrap_or(false);
 
     Wiring {

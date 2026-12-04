@@ -462,16 +462,67 @@ fn build_tray(app: &AppHandle, shared: &Arc<Shared>) -> tauri::Result<()> {
     Ok(())
 }
 
+/// Where the window was last time. Restoring this is most of what makes a
+/// window feel like an app you own rather than a page you opened.
+#[derive(Debug, Clone, Copy, serde::Serialize, serde::Deserialize)]
+struct Geometry {
+    x: i32,
+    y: i32,
+    w: u32,
+    h: u32,
+}
+
+fn geometry_path() -> std::path::PathBuf {
+    paths::state_file().with_file_name("window.json")
+}
+
+fn load_geometry() -> Option<Geometry> {
+    let text = std::fs::read_to_string(geometry_path()).ok()?;
+    let g: Geometry = serde_json::from_str(&text).ok()?;
+    // A monitor may be gone since last run. Refuse anything that could land
+    // off-screen or below the layout's minimum.
+    if g.w < 700 || g.h < 520 || g.x < -4000 || g.y < -4000 {
+        return None;
+    }
+    Some(g)
+}
+
+fn save_geometry(window: &tauri::WebviewWindow) {
+    if window.is_maximized().unwrap_or(false) || window.is_minimized().unwrap_or(false) {
+        return;
+    }
+    let (Ok(pos), Ok(size)) = (window.outer_position(), window.outer_size()) else {
+        return;
+    };
+    let g = Geometry {
+        x: pos.x,
+        y: pos.y,
+        w: size.width,
+        h: size.height,
+    };
+    if let Ok(text) = serde_json::to_string(&g) {
+        let _ = std::fs::write(geometry_path(), text);
+    }
+}
+
 fn build_window(app: &AppHandle, shared: &Arc<Shared>) -> tauri::Result<()> {
-    let builder = WebviewWindowBuilder::new(app, "main", WebviewUrl::App("index.html".into()))
+    let geom = load_geometry();
+    let mut builder = WebviewWindowBuilder::new(app, "main", WebviewUrl::App("index.html".into()))
         .title("Hoppr")
-        .inner_size(760.0, 540.0)
-        .min_inner_size(640.0, 440.0)
+        .inner_size(
+            geom.map(|g| g.w as f64).unwrap_or(820.0),
+            geom.map(|g| g.h as f64).unwrap_or(780.0),
+        )
+        .min_inner_size(700.0, 520.0)
         .resizable(true)
         .visible(false)
-        .center()
         .theme(Some(tauri::Theme::Dark))
         .background_color(tauri::window::Color(15, 17, 22, 255));
+
+    builder = match geom {
+        Some(g) => builder.position(g.x as f64, g.y as f64),
+        None => builder.center(),
+    };
 
     #[cfg(target_os = "macos")]
     let builder = builder
@@ -491,6 +542,7 @@ fn build_window(app: &AppHandle, shared: &Arc<Shared>) -> tauri::Result<()> {
     let w = window.clone();
     window.on_window_event(move |event| {
         if let tauri::WindowEvent::CloseRequested { api, .. } = event {
+            save_geometry(&w);
             let hide = hide_on_close
                 .settings
                 .lock()
@@ -500,6 +552,9 @@ fn build_window(app: &AppHandle, shared: &Arc<Shared>) -> tauri::Result<()> {
                 api.prevent_close();
                 let _ = w.hide();
             }
+        }
+        if let tauri::WindowEvent::Destroyed = event {
+            save_geometry(&w);
         }
     });
 

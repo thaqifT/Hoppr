@@ -1,102 +1,71 @@
 <script lang="ts">
   import { onMount } from "svelte";
-  import { invoke } from "@tauri-apps/api/core";
+  import { api } from "./api";
 
   let lines = $state<string[]>([]);
-  let follow = $state(true);
-  let box: HTMLDivElement | undefined = $state();
+  let following = $state(true);
+  let pane: HTMLDivElement | undefined = $state();
 
   async function pull() {
     try {
-      const text = await invoke<string>("tail_log", { lines: 400 });
-      lines = text.split("\n").filter((l) => l.length > 0);
-      if (follow) queueMicrotask(() => box && (box.scrollTop = box.scrollHeight));
+      lines = await api.tailLog(400);
+      if (following) requestAnimationFrame(scrollToEnd);
     } catch {
-      /* the log may not exist yet */
+      /* the log file may not exist yet */
     }
+  }
+
+  function scrollToEnd() {
+    if (pane) pane.scrollTop = pane.scrollHeight;
   }
 
   onMount(() => {
     pull();
-    const t = setInterval(pull, 1500);
-    return () => clearInterval(t);
+    const t = window.setInterval(() => {
+      if (following) pull();
+    }, 1500);
+    return () => window.clearInterval(t);
   });
 
-  function onScroll() {
-    if (!box) return;
-    follow = box.scrollHeight - box.scrollTop - box.clientHeight < 30;
-  }
+  const isHit = (l: string) => /free[- ]?limit|quota|exceed/i.test(l);
 </script>
 
-<div class="head">
-  <span class="count num">{lines.length} lines</span>
-  <span class="spacer"></span>
-  <button class="btn sm quiet" class:on={follow} onclick={() => (follow = !follow)}>
-    {follow ? "Following" : "Follow"}
-  </button>
-  <button class="btn sm quiet" onclick={pull}>Refresh</button>
-</div>
+<div class="logwrap">
+  <div class="logbar">
+    <span class="left">
+      <b>{lines.length}</b> lines <span>/</span> opencode.log
+    </span>
+    <span class="right">
+      <button class="btn sm" class:primary={following} onclick={() => (following = !following)}>
+        {following ? "● Following" : "○ Follow"}
+      </button>
+      <button class="btn sm" onclick={pull}>↻ Refresh</button>
+    </span>
+  </div>
 
-<div class="log scroll" bind:this={box} onscroll={onScroll}>
-  {#if lines.length === 0}
-    <p class="empty">Nothing written yet. OpenCode logs appear here as it runs.</p>
-  {:else}
-    {#each lines as line, i (i)}
-      <p class="ln">{line}</p>
-    {/each}
-  {/if}
+  <div class="log" bind:this={pane}>
+    {#if lines.length === 0}
+      <div class="empty">
+        <span class="box">
+          <svg viewBox="0 0 24 24" width="14" height="14">
+            <path d="M5 4h11l3 3v13H5z" fill="none" stroke="currentColor" stroke-width="1.3" />
+            <path d="M8 10h8M8 14h8M8 18h5" stroke="currentColor" stroke-width="1.3" />
+          </svg>
+        </span>
+        <span class="t">Nothing written yet</span>
+        <span class="p">
+          OpenCode logs stream here automatically while sessions run. Hoppr watches for
+          free-limit walls.
+        </span>
+      </div>
+    {:else}
+      {#each lines as l, i (i)}
+        <div class="ln" class:hit={isHit(l)}>{l}</div>
+      {/each}
+    {/if}
+  </div>
 </div>
 
 <style>
-  .head {
-    display: flex;
-    align-items: center;
-    gap: 6px;
-    margin-bottom: 10px;
-  }
-
-  .count {
-    font-size: 11.5px;
-    color: var(--faint);
-  }
-
-  .spacer {
-    flex: 1;
-  }
-
-  .btn.on {
-    color: var(--accent);
-  }
-
-  .log {
-    height: calc(100vh - var(--title-h) - var(--tool-h) - 96px);
-    min-height: 180px;
-    padding: 10px 12px;
-    border-radius: var(--r);
-    background: var(--sink);
-    border: 1px solid var(--line);
-    user-select: text;
-    cursor: text;
-  }
-
-  .ln {
-    margin: 0;
-    font-family: ui-monospace, "SF Mono", "Cascadia Mono", "Consolas", monospace;
-    font-size: 11.5px;
-    line-height: 1.55;
-    color: #b9b2a8;
-    white-space: pre-wrap;
-    overflow-wrap: anywhere;
-    tab-size: 2;
-  }
-
-  .ln:nth-child(n) {
-    border-left: 0;
-  }
-
-  .empty {
-    margin: 0;
-    font-size: 12.5px;
-    color: var(--faint);
-  }
+  .logwrap { height: calc(100vh - var(--head-h) - var(--foot-h) - 40px); }
 </style>

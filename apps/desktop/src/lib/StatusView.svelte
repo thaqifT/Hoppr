@@ -1,467 +1,425 @@
 <script lang="ts">
-  import { api, ago, bytes, type Check, type Snapshot } from "./api";
+  import { api, type Check, type Snapshot } from "./api";
 
   let { snap, refresh }: { snap: Snapshot; refresh: () => void } = $props();
 
+  let busy = $state(false);
   let hopping = $state(false);
   let message = $state("");
-  let tone = $state<"ok" | "bad">("ok");
+  let messageKind = $state<"ok" | "bad">("ok");
   let checks = $state<Check[] | null>(null);
-  let busy = $state("");
+  let settle = $state(false);
+  let copied = $state(false);
+  // Plain variable on purpose. As $state this would be a dependency of the
+  // effect that writes it, and Svelte 5 tears the tree down on that cycle.
+  let prevIp: string | null = null;
 
-  const live = $derived(snap.warp_connected && snap.running);
-  const ip = $derived(snap.egress?.ip ?? null);
-  const v4 = $derived(snap.egress?.ipv4 ?? null);
-  const colo = $derived(snap.egress?.colo ?? null);
+  const ip = $derived(snap.egress?.ip ?? (snap.warp_connected ? "reading…" : "no address"));
+  const tunnelled = $derived(!!snap.egress?.warp);
+  const colo = $derived(snap.egress?.colo ?? "—");
+
+  $effect(() => {
+    const now = ip;
+    if (prevIp !== null && prevIp !== now) {
+      settle = true;
+      prevIp = now;
+      const t = setTimeout(() => (settle = false), 540);
+      return () => clearTimeout(t);
+    }
+    prevIp = now;
+  });
+
+  function human(n: number): string {
+    if (n >= 1e9) return (n / 1e9).toFixed(1) + "B";
+    if (n >= 1e6) return (n / 1e6).toFixed(1) + "M";
+    if (n >= 1e3) return (n / 1e3).toFixed(1) + "K";
+    return String(n);
+  }
+
+  function bytes(n: number): string {
+    if (n >= 1 << 30) return (n / (1 << 30)).toFixed(1) + " GB";
+    if (n >= 1 << 20) return (n / (1 << 20)).toFixed(1) + " MB";
+    if (n >= 1 << 10) return (n / (1 << 10)).toFixed(1) + " KB";
+    return n + " B";
+  }
+
+  function ago(ts: number): string {
+    if (!ts) return "never";
+    const s = Math.max(0, Math.round((Date.now() - ts) / 1000));
+    if (s < 60) return s + "s ago";
+    if (s < 3600) return Math.round(s / 60) + "m ago";
+    if (s < 86400) return Math.round(s / 3600) + "h ago";
+    return Math.round(s / 86400) + "d ago";
+  }
+
+  const lastHopLabel = $derived(
+    snap.last_hop_ms ? `${(snap.last_hop_ms / 1000).toFixed(1)} S` : "NO HOPS YET",
+  );
+
+  /** Tallest hop in the strip, so the bars scale to this machine's reality. */
+  const hopPeak = $derived(
+    Math.max(1, ...snap.history.map((h) => h.ms)),
+  );
+
+  async function copyIp() {
+    if (!snap.egress) return;
+    try {
+      await navigator.clipboard.writeText(snap.egress.ip);
+      copied = true;
+      setTimeout(() => (copied = false), 1200);
+    } catch {
+      /* clipboard can be refused; the address is still on screen */
+    }
+  }
 
   async function hop() {
-    if (hopping) return;
     hopping = true;
+    busy = true;
     message = "";
-    checks = null;
     try {
       const r = await api.hop();
       if (r.moved) {
-        tone = "ok";
-        message = `Moved ${(r.before ?? "?").slice(0, 16)} → ${(r.after ?? "?").slice(0, 16)} in ${(r.ms / 1000).toFixed(1)} s.`;
+        message = `Moved ${(r.before ?? "?").slice(0, 20)} → ${(r.after ?? "?").slice(0, 20)} in ${(r.ms / 1000).toFixed(1)} s.`;
+        messageKind = "ok";
       } else if (!r.verified) {
-        tone = "bad";
         message = `Connected in ${(r.ms / 1000).toFixed(1)} s, but the address before the hop could not be read, so the move is unproven.`;
+        messageKind = "bad";
       } else {
-        tone = "bad";
         message = `WARP handed back the same /64 after ${(r.ms / 1000).toFixed(1)} s. Press again.`;
+        messageKind = "bad";
       }
     } catch (e) {
-      tone = "bad";
       message = String(e);
+      messageKind = "bad";
+    } finally {
+      hopping = false;
+      busy = false;
+      refresh();
     }
-    hopping = false;
-    refresh();
   }
 
   async function doctor() {
-    busy = "doctor";
+    busy = true;
+    message = "";
     try {
       checks = await api.doctor();
+      const bad = checks.filter((c) => c.state === "Fail").length;
+      message = bad ? `${bad} check${bad > 1 ? "s" : ""} failed.` : "All checks passed.";
+      messageKind = bad ? "bad" : "ok";
+    } catch (e) {
+      message = String(e);
+      messageKind = "bad";
     } finally {
-      busy = "";
+      busy = false;
     }
   }
 
   async function sendContinue() {
-    busy = "continue";
+    busy = true;
+    message = "";
     try {
-      await api.resume();
-      tone = "ok";
-      message = "Continue sent to the last session.";
+      const r = await api.resume();
+      message = `Continue sent. ${r}`;
+      messageKind = "ok";
     } catch (e) {
-      tone = "bad";
       message = String(e);
+      messageKind = "bad";
     } finally {
-      busy = "";
+      busy = false;
+      refresh();
     }
   }
 </script>
 
-<section class="wire" class:live class:busy={hopping}>
-  <div class="end">
-    <span class="k">hoppr</span>
-    <span class="mono num">:{snap.proxy_port}</span>
+<section class="panel">
+  <div class="hero-top">
+    <span class="ch"><span class="dot"></span>CH. 01 <b>// EGRESS TUNNEL</b></span>
+    <span class="path">
+      hoppr <b>:{snap.proxy_port}</b>
+      <span class="arw">──▸</span>
+      <span class="chip" class:on={tunnelled} class:off={!tunnelled}>
+        <span class="dot"></span>{tunnelled ? "Tunnelled" : "Direct"}
+      </span>
+      <span class="arw">──▸</span>
+      warp <b>:{snap.warp_proxy_port}</b> {colo}
+    </span>
   </div>
-  <div class="track"><i></i></div>
-  <div class="end r">
-    <span class="k">warp</span>
-    <span class="mono num">:{snap.warp_proxy_port}</span>
+
+  <div class="wire" class:live={tunnelled} class:busy={hopping}>
+    <span class="lbl">:{snap.proxy_port}</span>
+    <span class="track"></span>
+    <span class="lbl">:{snap.warp_proxy_port}</span>
+  </div>
+
+  <div class="hero-body">
+    <div class="cap">Cloudflare WARP · edge IPv6</div>
+    <div class="iprow">
+      <div class="hero-ip" class:settling={settle}>{ip}</div>
+      <button class="copy" class:done={copied} onclick={copyIp} title="Copy address">
+        {copied ? "Copied" : "Copy"}
+      </button>
+    </div>
+    <div class="hero-foot">
+      <div class="hero-meta">
+        {#if tunnelled}
+          SCOPE: {snap.allowlist_only ? "OPENCODE ONLY" : "ALL TRAFFIC"} · TELEMETRY: OFF
+        {:else}
+          <span class="warn">NOT TUNNELLED — traffic is leaving on the host address</span>
+        {/if}
+      </div>
+      <div class="hero-actions">
+        <button class="btn primary" disabled={busy} onclick={hop}>⚡ Hop now</button>
+        <button class="btn ghost-dark" disabled={busy} onclick={doctor}>Run doctor</button>
+        <button class="btn ghost-dark" disabled={busy} onclick={sendContinue}>Send continue</button>
+      </div>
+    </div>
   </div>
 </section>
-
-<section class="egress" class:hopping>
-  <div class="head">
-    <h2>Egress</h2>
-    <span class="badge">{live ? "tunnelled" : "not tunnelled"}</span>
-  </div>
-  <p class="ip mono">{ip ?? "unreadable"}</p>
-  <p class="sub">
-    {#if colo}<span>{colo}</span>{/if}
-    {#if v4}<span class="sep">·</span><span class="mono">{v4}</span>{/if}
-    {#if !live}<span class="warn">WARP is not connected — nothing is being tunnelled.</span>{/if}
-  </p>
-</section>
-
-<div class="act">
-  <button class="btn primary" onclick={hop} disabled={hopping}>
-    {hopping ? "Rotating…" : "Hop now"}
-  </button>
-  <button class="btn" onclick={doctor} disabled={!!busy}>{busy === "doctor" ? "Checking…" : "Run doctor"}</button>
-  <button class="btn quiet" onclick={sendContinue} disabled={!!busy}>Send continue</button>
-  {#if snap.cooldown_remaining > 0 && !hopping}
-    <span class="cool num">{snap.cooldown_remaining}s cooldown</span>
-  {/if}
-</div>
 
 {#if message}
-  <p class="msg {tone}">{message}</p>
+  <div class="msg {messageKind}">{message}</div>
 {/if}
 
 {#if checks}
-  <ul class="checks">
-    {#each checks as c (c.name)}
-      <li class={c.state.toLowerCase()}>
-        <span class="mark" aria-hidden="true"></span>
-        <span class="name">{c.name}</span>
-        <span class="detail">{c.detail}</span>
-        {#if c.remedy}<span class="remedy">{c.remedy}</span>{/if}
-      </li>
-    {/each}
-  </ul>
+  <div class="card" style="margin-top:14px">
+    <header>
+      <span class="title"><span class="idx">03</span> Doctor</span>
+      <span class="micro">{checks.filter((c) => c.state === "Pass").length} of {checks.length} passing</span>
+    </header>
+    <div class="pad" style="padding-top:4px">
+      <div class="checks">
+        {#each checks as c (c.name)}
+          <div class="check">
+            <span class="mk {c.state.toLowerCase()}">{c.state === "Pass" ? "✓" : c.state === "Fail" ? "✕" : "–"}</span>
+            <span class="nm">{c.name}</span>
+            <span class="dt">{c.detail}</span>
+            {#if c.remedy}<span class="rm">→ {c.remedy}</span>{/if}
+          </div>
+        {/each}
+      </div>
+    </div>
+  </div>
 {/if}
 
-<div class="rows">
-  <div class="row">
-    <span class="k">OpenCode</span>
-    <span class="v">
-      {#if snap.wired}<span class="ok">wired</span>{:else}<span class="off">not wired</span>{/if}
-      <span class="path mono">{snap.wiring_path}</span>
-    </span>
+<div class="grid2" style="margin-top:14px">
+  <div class="card">
+    <header>
+      <span class="title"><span class="idx">01</span> OpenCode wiring</span>
+      <span class="chip" class:on={snap.wired} class:off={!snap.wired}>
+        <span class="dot"></span>{snap.wired ? "Wired" : "Not wired"}
+      </span>
+    </header>
+    <div class="pad">
+      <div class="field">
+        <span class="micro">Service config</span>
+        <span class="inset" title={snap.wiring_path}>{snap.wiring_path}</span>
+      </div>
+      <div class="field">
+        <span class="micro">OpenCode points at</span>
+        <span class="inset" title={snap.wiring_url ?? "nothing"}>
+          {snap.wiring_url ?? "no proxy configured"}
+        </span>
+      </div>
+      <div class="field">
+        <span class="micro">Watching log</span>
+        <span class="inset" title={snap.log_path}>{snap.log_path}</span>
+      </div>
+    </div>
   </div>
-  <div class="row">
-    <span class="k">Hops</span>
-    <span class="v num">{snap.hops}{#if snap.last_hop_ms}<span class="muted"> · last {snap.last_hop_ms} ms</span>{/if}</span>
-  </div>
-  <div class="row">
-    <span class="k">Last hop</span>
-    <span class="v dim">{ago(snap.last_hop_at)}</span>
-  </div>
-  <div class="row">
-    <span class="k">Traffic</span>
-    <span class="v num dim">
-      {snap.metrics.tunnels} tunnels · ↑{bytes(snap.metrics.bytes_up)} ↓{bytes(snap.metrics.bytes_down)}
-      {#if snap.metrics.refused_host}<span class="muted"> · {snap.metrics.refused_host} refused</span>{/if}
-    </span>
-  </div>
-  <div class="row">
-    <span class="k">Watching</span>
-    <span class="v dim mono small">{snap.log_path}</span>
-  </div>
-  <div class="row">
-    <span class="k">Limits seen</span>
-    <span class="v num dim">{snap.incidents}</span>
+
+  <div class="card">
+    <header>
+      <span class="title"><span class="idx">02</span> Rotation counters</span>
+      <span class="micro">Last {lastHopLabel}</span>
+    </header>
+    <div class="pad">
+      <div class="tiles">
+        <div class="tile">
+          <span class="micro">Hops</span>
+          <span class="v">{snap.hops}</span>
+        </div>
+        <div class="tile">
+          <span class="micro">Last hop</span>
+          <span class="v">{ago(snap.last_hop_at)}</span>
+        </div>
+        <div class="tile">
+          <span class="micro">Traffic</span>
+          <span class="v">
+            {snap.metrics.tunnels} <small>tunnels · ↑{bytes(snap.metrics.bytes_up)} ↓{bytes(snap.metrics.bytes_down)}</small>
+          </span>
+        </div>
+        <div class="tile">
+          <span class="micro">Limits seen</span>
+          <span class="v">{snap.incidents}</span>
+        </div>
+      </div>
+
+      <div class="hist">
+        <span class="micro">Cadence</span>
+        <div class="bars" role="img" aria-label="Duration of the last rotations">
+          {#if snap.history.length === 0}
+            {#if snap.last_hop_ms}
+              <span
+                class="bar solo"
+                style="height:100%"
+                title={`last rotation · ${(snap.last_hop_ms / 1000).toFixed(1)} s`}
+              ></span>
+              <span class="none">1 rotation · cadence builds as you hop</span>
+            {:else}
+              <span class="none">no rotations recorded yet</span>
+            {/if}
+          {:else}
+            {#each snap.history as h, i (h.at)}
+              <span
+                class="bar"
+                class:miss={!h.moved}
+                style="height:{Math.max(12, Math.round((h.ms / hopPeak) * 100))}%; animation-delay:{i * 14}ms"
+                title={`${new Date(h.at).toLocaleTimeString()} · ${(h.ms / 1000).toFixed(1)} s${h.moved ? "" : " · no move"}`}
+              ></span>
+            {/each}
+          {/if}
+        </div>
+      </div>
+    </div>
   </div>
 </div>
 
-{#if snap.last_error}
-  <p class="err">{snap.last_error}</p>
+{#if snap.usage}
+  <div class="card" style="margin-top:14px">
+    <header>
+      <span class="title"><span class="idx">04</span> Token usage</span>
+      <span class="micro">
+        Reasoning {human(snap.usage.reasoning)} &nbsp;·&nbsp; Est. cost ${snap.usage.cost.toFixed(2)}
+      </span>
+    </header>
+    <div class="pad">
+      <p class="note">All OpenCode chats on this machine, including the helper chats it runs on its own.</p>
+      <div class="usage">
+        <div class="tile">
+          <span class="micro">Total tokens</span>
+          <span class="v big">{human(snap.usage.total)}</span>
+        </div>
+        <div class="tile">
+          <span class="micro">Input / Output</span>
+          <span class="v big">{human(snap.usage.input)} <small>/</small> {human(snap.usage.output)}</span>
+        </div>
+        <div class="tile">
+          <span class="micro">Cache read / write</span>
+          <span class="v big">{human(snap.usage.cache_read)} <small>/</small> {human(snap.usage.cache_write)}</span>
+        </div>
+        <div class="tile">
+          <span class="micro">Chats / Projects</span>
+          <span class="v big">{snap.usage.chats} <small>/</small> {snap.usage.projects}</span>
+        </div>
+      </div>
+    </div>
+  </div>
 {/if}
 
-<p class="foot">
-  <button class="link" onclick={() => api.openDataDir()}>Data folder</button>
-  <span class="sep">·</span>
-  <span>Hoppr {snap.version} · {snap.platform}</span>
-</p>
-
 <style>
-  .wire {
-    display: flex;
-    align-items: center;
-    gap: 10px;
-    margin-bottom: 22px;
-  }
-
-  .end {
-    display: flex;
-    align-items: baseline;
-    gap: 1px;
+  .note {
+    margin: 0 0 11px;
     font-size: 11.5px;
-    color: var(--faint);
-  }
-
-  .end .k {
-    letter-spacing: 0.02em;
-  }
-
-  .track {
-    flex: 1;
-    height: 2px;
-    border-radius: 2px;
-    background: var(--line-2);
-    position: relative;
-    overflow: hidden;
-  }
-
-  .track i {
-    position: absolute;
-    inset: 0;
-    background: linear-gradient(90deg, transparent, var(--accent), transparent);
-    opacity: 0;
-  }
-
-  .wire.live .track {
-    background: linear-gradient(90deg, rgba(242, 102, 27, 0.25), rgba(242, 102, 27, 0.7));
-  }
-
-  .wire.live .track i {
-    opacity: 1;
-    animation: flow 3.6s linear infinite;
-  }
-
-  .wire.busy .track i {
-    animation-duration: 0.7s;
-  }
-
-  @keyframes flow {
-    from {
-      transform: translateX(-100%);
-    }
-    to {
-      transform: translateX(100%);
-    }
-  }
-
-  .egress {
-    margin-bottom: 18px;
-  }
-
-  .head {
-    display: flex;
-    align-items: center;
-    gap: 9px;
-    margin-bottom: 6px;
-  }
-
-  h2 {
-    margin: 0;
-    font-size: 12.5px;
-    font-weight: 600;
-    color: var(--dim);
-  }
-
-  .badge {
-    font-size: 11px;
-    padding: 1px 7px;
-    border-radius: 20px;
-    color: var(--dim);
-    background: rgba(255, 255, 255, 0.055);
-  }
-
-  .ip {
-    margin: 0;
-    font-size: 21px;
-    font-weight: 500;
-    letter-spacing: -0.02em;
-    color: var(--text);
-    line-height: 1.3;
-    word-break: break-all;
-    transition: filter 220ms var(--ease), opacity 220ms var(--ease);
-  }
-
-  .ip:not(:empty) {
-    animation: settle 420ms var(--ease) both;
-  }
-
-  .egress.hopping .ip {
-    filter: blur(5px);
-    opacity: 0.4;
-  }
-
-  @keyframes settle {
-    from {
-      filter: blur(4px);
-      opacity: 0.3;
-    }
-  }
-
-  .sub {
-    margin: 3px 0 0;
-    font-size: 12px;
-    color: var(--faint);
-    display: flex;
-    gap: 6px;
-    flex-wrap: wrap;
-  }
-
-  .sep {
-    opacity: 0.5;
-  }
-
-  .warn {
-    color: var(--amber);
-  }
-
-  .act {
-    display: flex;
-    align-items: center;
-    gap: 8px;
-    margin: 16px 0 4px;
-  }
-
-  .cool {
-    font-size: 12px;
-    color: var(--faint);
-  }
-
-  .msg {
-    margin: 12px 0 0;
-    font-size: 12.5px;
     line-height: 1.5;
-    color: var(--dim);
-    padding-left: 11px;
-    border-left: 1px solid var(--line-2);
+    color: var(--mute);
   }
 
-  .msg.ok {
-    border-color: var(--green);
-  }
+  /* Hero: the address gets the whole width, controls sit under it. Sharing a
+     row with three buttons is what made a 26-character IPv6 wrap. */
+  .hero-body { display: block; padding: 14px 15px 15px; }
 
-  .msg.bad {
-    border-color: var(--red);
-    color: var(--text);
-  }
+  .iprow { display: flex; align-items: center; gap: 12px; margin: 6px 0 10px; }
+  .hero-ip { flex: 1; min-width: 0; margin: 0; }
 
-  .checks {
-    list-style: none;
-    margin: 16px 0 0;
-    padding: 0;
-    border-top: 1px solid var(--line);
+  .copy {
+    flex: 0 0 auto;
+    font-family: var(--mono);
+    font-size: 9px;
+    letter-spacing: 0.12em;
+    text-transform: uppercase;
+    color: #b6b1a4;
+    background: transparent;
+    border: 1px solid rgba(255, 255, 255, 0.22);
+    border-radius: 3px;
+    padding: 5px 9px;
+    cursor: pointer;
+    transition: color 120ms var(--ease), border-color 120ms var(--ease);
   }
+  .copy:hover { color: #f4f3ee; border-color: rgba(255, 255, 255, 0.5); }
+  .copy.done { color: #86e0ae; border-color: rgba(78, 201, 138, 0.55); }
 
-  .checks li {
-    display: grid;
-    grid-template-columns: 14px 118px 1fr;
-    gap: 10px;
-    padding: 7px 0;
-    border-bottom: 1px solid var(--line);
-    font-size: 12.5px;
-    align-items: baseline;
+  .hero-foot { display: flex; align-items: center; justify-content: space-between; gap: 16px; flex-wrap: wrap; }
+  .hero-actions { display: flex; gap: 8px; }
+
+  /* Chips sitting on the black hero: paper chips glare there. */
+  .panel :global(.chip) {
+    background: rgba(255, 255, 255, 0.06);
+    border-color: rgba(255, 255, 255, 0.26);
+    color: #d8d4c8;
   }
-
-  .mark {
-    width: 6px;
-    height: 6px;
-    border-radius: 50%;
-    background: var(--green);
-    align-self: center;
+  .panel :global(.chip.on) {
+    border-color: rgba(78, 201, 138, 0.55);
+    color: #86e0ae;
   }
-
-  .pass .mark {
-    background: var(--green);
+  .panel :global(.chip.on .dot) { background: #4ec98a; }
+  .panel :global(.chip.off) {
+    border-color: rgba(229, 86, 74, 0.5);
+    color: #f09a8f;
   }
+  .panel :global(.chip.off .dot) { background: #e5564a; }
 
-  .fail .mark {
-    background: var(--red);
-  }
-
-  .skip .mark {
-    background: var(--faint);
-  }
-
-  .checks .name {
-    color: var(--dim);
-  }
-
-  .checks .detail {
-    color: var(--text);
-    overflow-wrap: anywhere;
-  }
-
-  .fail .detail {
-    color: var(--red);
-  }
-
-  .checks .remedy {
-    grid-column: 3;
-    color: var(--amber);
-    font-size: 12px;
-  }
-
-  .rows {
-    margin-top: 22px;
-  }
-
-  .row {
+  /* Hop cadence: bar height is duration, colour is whether the address moved. */
+  .hist { margin-top: 11px; }
+  .hist .micro { display: block; margin-bottom: 5px; }
+  .bars {
     display: flex;
-    align-items: baseline;
-    gap: 16px;
-    padding: 9px 0;
-    border-bottom: 1px solid var(--line);
+    align-items: flex-end;
+    gap: 2px;
+    height: 30px;
+    padding: 0 1px;
+    border-bottom: 1px solid var(--line-2);
   }
-
-  .row .k {
-    flex: none;
-    width: 108px;
-    color: var(--dim);
-    font-size: 12.5px;
+  .bar {
+    flex: 1 1 0;
+    max-width: 9px;
+    background: var(--accent);
+    border-radius: 1px 1px 0 0;
+    opacity: 0.85;
+    transform-origin: bottom;
+    animation: grow 340ms var(--ease) both;
   }
-
-  .row .v {
+  .bar.miss { background: var(--line-2); }
+  .bar.solo { flex: 0 0 9px; }
+  .bars .none {
     flex: 1;
     min-width: 0;
-    text-align: right;
-    font-size: 12.5px;
-    display: flex;
-    justify-content: flex-end;
-    align-items: baseline;
-    gap: 8px;
-    overflow: hidden;
-  }
-
-  .row .v.dim {
-    color: var(--dim);
-  }
-
-  .row .v.small,
-  .small {
-    font-size: 11.5px;
-  }
-
-  .path {
+    font-family: var(--mono);
+    font-size: 9.5px;
+    letter-spacing: 0.1em;
+    text-transform: uppercase;
     color: var(--faint);
-    font-size: 11px;
+    padding: 0 0 4px 8px;
+    align-self: flex-end;
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
-    direction: rtl;
-    text-align: left;
-    max-width: 62%;
   }
 
-  .ok {
-    color: var(--green);
+  .usage {
+    display: grid;
+    grid-template-columns: repeat(4, 1fr);
+    gap: 1px;
+    background: var(--line);
+    border: 1px solid var(--line);
+    border-radius: 3px;
+    overflow: hidden;
   }
+  .usage .tile { padding: 11px 12px 12px; }
+  .usage .v.big { font-size: 21px; letter-spacing: -0.03em; }
+  .usage .v.big small { font-size: 13px; color: var(--faint); padding: 0 2px; }
 
-  .off {
-    color: var(--amber);
-  }
-
-  .muted {
-    color: var(--faint);
-  }
-
-  .err {
-    margin: 14px 0 0;
-    font-size: 12px;
-    color: var(--red);
-    overflow-wrap: anywhere;
-  }
-
-  .foot {
-    margin: 18px 0 0;
-    font-size: 11.5px;
-    color: var(--faint);
-    display: flex;
-    align-items: center;
-    gap: 7px;
-  }
-
-  .link {
-    color: var(--dim);
-    font-size: 11.5px;
-    text-decoration: underline;
-    text-decoration-color: var(--line-2);
-    text-underline-offset: 3px;
-  }
-
-  .link:hover {
-    color: var(--text);
-    text-decoration-color: var(--accent);
+  @media (max-width: 700px) {
+    .usage { grid-template-columns: 1fr 1fr; }
+    .grid2 { grid-template-columns: 1fr; }
   }
 </style>
