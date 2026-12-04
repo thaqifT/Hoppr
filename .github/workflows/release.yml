@@ -52,15 +52,17 @@ jobs:
       - name: Locate bundle
         run: |
           set -eu
-          BUNDLE="target/universal-apple-darwin/release/bundle"
+          BUNDLE="$PWD/target/universal-apple-darwin/release/bundle"
           test -d "$BUNDLE" || { echo "no bundle at $BUNDLE"; find target -name '*.dmg' -o -name '*.app' | head -50; exit 1; }
           ls -la "$BUNDLE/dmg" || true
           echo "BUNDLE=$BUNDLE" >> "$GITHUB_ENV"
 
       - name: Checksums
         run: |
+          set -eu
           cd "$BUNDLE/dmg"
-          shasum -a 256 *.dmg | tee "$BUNDLE/SHA256SUMS-macos.txt"
+          # $BUNDLE is absolute, but tee runs after the cd, so write beside the dmg dir.
+          shasum -a 256 ./*.dmg | tee ../SHA256SUMS-macos.txt
 
       - uses: actions/upload-artifact@v4
         with:
