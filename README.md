@@ -124,7 +124,7 @@ Three views. Closing the window hides it; the tray keeps working.
 
 ## Command line
 
-The same core, no window. Every command takes `--json`.
+The same core, no window. `status`, `doctor` and `hop` take `--json`.
 
 | Command | What it does |
 |---|---|
