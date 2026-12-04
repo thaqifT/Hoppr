@@ -101,6 +101,15 @@ async fn run_doctor(shared: SharedState<'_>) -> Result<Vec<Check>, String> {
 }
 
 #[tauri::command]
+async fn get_settings(shared: SharedState<'_>) -> Result<Settings, String> {
+    shared
+        .settings
+        .lock()
+        .map(|s| s.clone())
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
 async fn save_settings(shared: SharedState<'_>, settings: Settings) -> Result<(), String> {
     let path = paths::state_file();
     let mut persisted = load(&path);
@@ -257,6 +266,7 @@ pub fn run() {
             hop_now,
             run_doctor,
             save_settings,
+            get_settings,
             wire_opencode,
             unwire_opencode,
             resume_last,

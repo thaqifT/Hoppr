@@ -77,6 +77,7 @@ export const api = {
   hop: () => invoke<HopReport>("hop_now"),
   doctor: () => invoke<Check[]>("run_doctor"),
   save: (settings: Settings) => invoke<void>("save_settings", { settings }),
+  settings: () => invoke<Settings>("get_settings"),
   wire: () => invoke<void>("wire_opencode"),
   unwire: () => invoke<void>("unwire_opencode"),
   resume: () => invoke<string>("resume_last"),

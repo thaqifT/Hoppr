@@ -3,309 +3,465 @@
 
   let { snap, refresh }: { snap: Snapshot; refresh: () => void } = $props();
 
-  let busy = $state<"hop" | "doctor" | "resume" | null>(null);
+  let hopping = $state(false);
+  let message = $state("");
+  let tone = $state<"ok" | "bad">("ok");
   let checks = $state<Check[] | null>(null);
-  let message = $state<string | null>(null);
-  let messageKind = $state<"ok" | "bad">("ok");
+  let busy = $state("");
 
-  const state = $derived(!snap.running ? "Stopped" : snap.warp_connected ? "Connected" : "Waiting for WARP");
-  const tone = $derived(!snap.running ? "grey" : snap.warp_connected ? "green" : "amber");
+  const live = $derived(snap.warp_connected && snap.running);
+  const ip = $derived(snap.egress?.ip ?? null);
+  const v4 = $derived(snap.egress?.ipv4 ?? null);
+  const colo = $derived(snap.egress?.colo ?? null);
 
   async function hop() {
-    busy = "hop";
-    message = null;
+    if (hopping) return;
+    hopping = true;
+    message = "";
+    checks = null;
     try {
       const r = await api.hop();
       if (r.moved) {
-        message = `Moved. ${(r.before ?? "?").slice(0, 18)} -> ${(r.after ?? "?").slice(0, 18)} in ${r.ms} ms.`;
-        messageKind = "ok";
+        tone = "ok";
+        message = `Moved ${(r.before ?? "?").slice(0, 16)} → ${(r.after ?? "?").slice(0, 16)} in ${(r.ms / 1000).toFixed(1)} s.`;
       } else if (!r.verified) {
-        message = `Connected in ${r.ms} ms, but the address before the hop could not be measured, so the move is unproven.`;
-        messageKind = "bad";
+        tone = "bad";
+        message = `Connected in ${(r.ms / 1000).toFixed(1)} s, but the address before the hop could not be read, so the move is unproven.`;
       } else {
-        message = `Still on the same /64 after ${r.ms} ms. WARP handed back the same address; press Hop again.`;
-        messageKind = "bad";
+        tone = "bad";
+        message = `WARP handed back the same /64 after ${(r.ms / 1000).toFixed(1)} s. Press again.`;
       }
     } catch (e) {
+      tone = "bad";
       message = String(e);
-      messageKind = "bad";
-    } finally {
-      busy = null;
-      refresh();
     }
+    hopping = false;
+    refresh();
   }
 
   async function doctor() {
     busy = "doctor";
     try {
       checks = await api.doctor();
-    } catch (e) {
-      message = String(e);
-      messageKind = "bad";
     } finally {
-      busy = null;
+      busy = "";
     }
   }
 
-  async function resume() {
-    busy = "resume";
-    message = null;
+  async function sendContinue() {
+    busy = "continue";
     try {
-      message = await api.resume();
-      messageKind = "ok";
+      await api.resume();
+      tone = "ok";
+      message = "Continue sent to the last session.";
     } catch (e) {
+      tone = "bad";
       message = String(e);
-      messageKind = "bad";
     } finally {
-      busy = null;
+      busy = "";
     }
   }
 </script>
 
-<div class="view scroll">
-  <section class="hero">
-    <div class="dot {tone}"></div>
-    <div class="hero-text">
-      <div class="state">{state}</div>
-      <div class="egress mono">
-        {#if snap.egress}
-          {snap.egress.ip}{#if snap.egress.colo}&nbsp;·&nbsp;{snap.egress.colo}{/if}
-        {:else}
-          no egress yet
-        {/if}
-      </div>
-    </div>
-    <button class="primary" onclick={hop} disabled={busy !== null}>
-      {busy === "hop" ? "Hopping…" : "Hop now"}
-    </button>
-  </section>
+<section class="wire" class:live class:busy={hopping}>
+  <div class="end">
+    <span class="k">hoppr</span>
+    <span class="mono num">:{snap.proxy_port}</span>
+  </div>
+  <div class="track"><i></i></div>
+  <div class="end r">
+    <span class="k">warp</span>
+    <span class="mono num">:{snap.warp_proxy_port}</span>
+  </div>
+</section>
 
-  <section class="card">
-    <div class="line">
-      <span class="label">Hoppr proxy</span>
-      <span class="value mono">http://127.0.0.1:{snap.proxy_port}</span>
-    </div>
-    <div class="line">
-      <span class="label">WARP proxy</span>
-      <span class="value mono">socks5 127.0.0.1:{snap.warp_proxy_port}</span>
-    </div>
-    <div class="line">
-      <span class="label">OpenCode</span>
-      <span class="value">
-        {#if snap.wired}
-          <span class="dot green"></span> wired
-        {:else}
-          <span class="dot grey"></span> not wired
-        {/if}
-      </span>
-    </div>
-    <div class="line">
-      <span class="label">WARP client</span>
-      <span class="value mono">{snap.warp_version ?? "not found"}</span>
-    </div>
-    <div class="line">
-      <span class="label">Hops</span>
-      <span class="value mono">
-        {snap.hops} · last {snap.last_hop_ms ? `${snap.last_hop_ms} ms` : "—"}
-        {#if snap.last_hop_at}<span class="faint"> · {ago(snap.last_hop_at)}</span>{/if}
-      </span>
-    </div>
-    <div class="line">
-      <span class="label">Traffic</span>
-      <span class="value mono">
-        {snap.metrics.tunnels} tunnels · {bytes(snap.metrics.bytes_up)} up · {bytes(snap.metrics.bytes_down)} down
-        {#if snap.metrics.refused_host > 0}
-          <span class="faint"> · {snap.metrics.refused_host} refused</span>
-        {/if}
-      </span>
-    </div>
-    <div class="line">
-      <span class="label">Watch</span>
-      <span class="value mono ellipsis" title={snap.log_path}>{snap.log_path}</span>
-    </div>
-  </section>
+<section class="egress" class:hopping>
+  <div class="head">
+    <h2>Egress</h2>
+    <span class="badge">{live ? "tunnelled" : "not tunnelled"}</span>
+  </div>
+  <p class="ip mono">{ip ?? "unreadable"}</p>
+  <p class="sub">
+    {#if colo}<span>{colo}</span>{/if}
+    {#if v4}<span class="sep">·</span><span class="mono">{v4}</span>{/if}
+    {#if !live}<span class="warn">WARP is not connected — nothing is being tunnelled.</span>{/if}
+  </p>
+</section>
 
-  {#if message}
-    <div class="banner {messageKind}">{message}</div>
-  {/if}
-
-  <section class="actions">
-    <button onclick={doctor} disabled={busy !== null}>{busy === "doctor" ? "Checking…" : "Doctor"}</button>
-    <button onclick={resume} disabled={busy !== null}>{busy === "resume" ? "Sending…" : "Send continue"}</button>
-    <button onclick={() => api.openDataDir()}>Data folder</button>
-  </section>
-
-  {#if checks}
-    <section class="card checks">
-      {#each checks as c}
-        <div class="check">
-          <span class="mark {c.state.toLowerCase()}"></span>
-          <span class="cname">{c.name}</span>
-          <span class="cdetail mono">{c.detail}</span>
-        </div>
-        {#if c.remedy}
-          <div class="remedy">→ {c.remedy}</div>
-        {/if}
-      {/each}
-    </section>
+<div class="act">
+  <button class="btn primary" onclick={hop} disabled={hopping}>
+    {hopping ? "Rotating…" : "Hop now"}
+  </button>
+  <button class="btn" onclick={doctor} disabled={!!busy}>{busy === "doctor" ? "Checking…" : "Run doctor"}</button>
+  <button class="btn quiet" onclick={sendContinue} disabled={!!busy}>Send continue</button>
+  {#if snap.cooldown_remaining > 0 && !hopping}
+    <span class="cool num">{snap.cooldown_remaining}s cooldown</span>
   {/if}
 </div>
 
+{#if message}
+  <p class="msg {tone}">{message}</p>
+{/if}
+
+{#if checks}
+  <ul class="checks">
+    {#each checks as c (c.name)}
+      <li class={c.state.toLowerCase()}>
+        <span class="mark" aria-hidden="true"></span>
+        <span class="name">{c.name}</span>
+        <span class="detail">{c.detail}</span>
+        {#if c.remedy}<span class="remedy">{c.remedy}</span>{/if}
+      </li>
+    {/each}
+  </ul>
+{/if}
+
+<div class="rows">
+  <div class="row">
+    <span class="k">OpenCode</span>
+    <span class="v">
+      {#if snap.wired}<span class="ok">wired</span>{:else}<span class="off">not wired</span>{/if}
+      <span class="path mono">{snap.wiring_path}</span>
+    </span>
+  </div>
+  <div class="row">
+    <span class="k">Hops</span>
+    <span class="v num">{snap.hops}{#if snap.last_hop_ms}<span class="muted"> · last {snap.last_hop_ms} ms</span>{/if}</span>
+  </div>
+  <div class="row">
+    <span class="k">Last hop</span>
+    <span class="v dim">{ago(snap.last_hop_at)}</span>
+  </div>
+  <div class="row">
+    <span class="k">Traffic</span>
+    <span class="v num dim">
+      {snap.metrics.tunnels} tunnels · ↑{bytes(snap.metrics.bytes_up)} ↓{bytes(snap.metrics.bytes_down)}
+      {#if snap.metrics.refused_host}<span class="muted"> · {snap.metrics.refused_host} refused</span>{/if}
+    </span>
+  </div>
+  <div class="row">
+    <span class="k">Watching</span>
+    <span class="v dim mono small">{snap.log_path}</span>
+  </div>
+  <div class="row">
+    <span class="k">Limits seen</span>
+    <span class="v num dim">{snap.incidents}</span>
+  </div>
+</div>
+
+{#if snap.last_error}
+  <p class="err">{snap.last_error}</p>
+{/if}
+
+<p class="foot">
+  <button class="link" onclick={() => api.openDataDir()}>Data folder</button>
+  <span class="sep">·</span>
+  <span>Hoppr {snap.version} · {snap.platform}</span>
+</p>
+
 <style>
-  .view {
-    padding: 18px 20px 20px;
-    display: flex;
-    flex-direction: column;
-    gap: 14px;
-    flex: 1;
-    min-height: 0;
-  }
-
-  .hero {
+  .wire {
     display: flex;
     align-items: center;
-    gap: 12px;
-    padding: 4px 2px 6px;
+    gap: 10px;
+    margin-bottom: 22px;
   }
 
-  .hero .dot {
-    width: 10px;
-    height: 10px;
-  }
-
-  .hero-text {
-    min-width: 0;
-  }
-
-  .state {
-    font-size: 15px;
-    font-weight: 600;
-    letter-spacing: -0.1px;
-  }
-
-  .egress {
-    color: var(--dim);
-    margin-top: 1px;
-  }
-
-  .hero button {
-    margin-left: auto;
-  }
-
-  .card {
-    background: var(--panel);
-    border: 1px solid var(--line);
-    border-radius: var(--radius);
-    padding: 4px 14px;
-    contain: content;
-  }
-
-  .line {
+  .end {
     display: flex;
-    align-items: center;
-    gap: 12px;
-    padding: 7px 0;
-    border-bottom: 1px solid var(--line-soft);
-  }
-
-  .line:last-child {
-    border-bottom: 0;
-  }
-
-  .label {
-    color: var(--dim);
-    width: 108px;
-    flex: none;
-  }
-
-  .value {
-    display: flex;
-    align-items: center;
-    gap: 6px;
-    min-width: 0;
-  }
-
-  .ellipsis {
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
-    direction: rtl;
-    text-align: left;
-  }
-
-  .faint {
+    align-items: baseline;
+    gap: 1px;
+    font-size: 11.5px;
     color: var(--faint);
   }
 
-  .actions {
+  .end .k {
+    letter-spacing: 0.02em;
+  }
+
+  .track {
+    flex: 1;
+    height: 2px;
+    border-radius: 2px;
+    background: var(--line-2);
+    position: relative;
+    overflow: hidden;
+  }
+
+  .track i {
+    position: absolute;
+    inset: 0;
+    background: linear-gradient(90deg, transparent, var(--accent), transparent);
+    opacity: 0;
+  }
+
+  .wire.live .track {
+    background: linear-gradient(90deg, rgba(242, 102, 27, 0.25), rgba(242, 102, 27, 0.7));
+  }
+
+  .wire.live .track i {
+    opacity: 1;
+    animation: flow 3.6s linear infinite;
+  }
+
+  .wire.busy .track i {
+    animation-duration: 0.7s;
+  }
+
+  @keyframes flow {
+    from {
+      transform: translateX(-100%);
+    }
+    to {
+      transform: translateX(100%);
+    }
+  }
+
+  .egress {
+    margin-bottom: 18px;
+  }
+
+  .head {
     display: flex;
-    gap: 8px;
+    align-items: center;
+    gap: 9px;
+    margin-bottom: 6px;
   }
 
-  .banner {
-    border-radius: 8px;
-    padding: 8px 12px;
+  h2 {
+    margin: 0;
     font-size: 12.5px;
-    border: 1px solid var(--line);
+    font-weight: 600;
+    color: var(--dim);
   }
 
-  .banner.ok {
-    background: rgba(61, 220, 132, 0.08);
-    border-color: rgba(61, 220, 132, 0.24);
-    color: #b6f3d0;
+  .badge {
+    font-size: 11px;
+    padding: 1px 7px;
+    border-radius: 20px;
+    color: var(--dim);
+    background: rgba(255, 255, 255, 0.055);
   }
 
-  .banner.bad {
-    background: rgba(255, 95, 87, 0.08);
-    border-color: rgba(255, 95, 87, 0.24);
-    color: #ffc9c6;
+  .ip {
+    margin: 0;
+    font-size: 21px;
+    font-weight: 500;
+    letter-spacing: -0.02em;
+    color: var(--text);
+    line-height: 1.3;
+    word-break: break-all;
+    transition: filter 220ms var(--ease), opacity 220ms var(--ease);
+  }
+
+  .ip:not(:empty) {
+    animation: settle 420ms var(--ease) both;
+  }
+
+  .egress.hopping .ip {
+    filter: blur(5px);
+    opacity: 0.4;
+  }
+
+  @keyframes settle {
+    from {
+      filter: blur(4px);
+      opacity: 0.3;
+    }
+  }
+
+  .sub {
+    margin: 3px 0 0;
+    font-size: 12px;
+    color: var(--faint);
+    display: flex;
+    gap: 6px;
+    flex-wrap: wrap;
+  }
+
+  .sep {
+    opacity: 0.5;
+  }
+
+  .warn {
+    color: var(--amber);
+  }
+
+  .act {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    margin: 16px 0 4px;
+  }
+
+  .cool {
+    font-size: 12px;
+    color: var(--faint);
+  }
+
+  .msg {
+    margin: 12px 0 0;
+    font-size: 12.5px;
+    line-height: 1.5;
+    color: var(--dim);
+    padding-left: 11px;
+    border-left: 1px solid var(--line-2);
+  }
+
+  .msg.ok {
+    border-color: var(--green);
+  }
+
+  .msg.bad {
+    border-color: var(--red);
+    color: var(--text);
   }
 
   .checks {
-    padding: 8px 14px;
+    list-style: none;
+    margin: 16px 0 0;
+    padding: 0;
+    border-top: 1px solid var(--line);
   }
 
-  .check {
+  .checks li {
     display: grid;
-    grid-template-columns: 12px 96px 1fr;
-    align-items: center;
-    gap: 8px;
-    padding: 4px 0;
+    grid-template-columns: 14px 118px 1fr;
+    gap: 10px;
+    padding: 7px 0;
+    border-bottom: 1px solid var(--line);
+    font-size: 12.5px;
+    align-items: baseline;
   }
 
   .mark {
     width: 6px;
     height: 6px;
     border-radius: 50%;
+    background: var(--green);
+    align-self: center;
   }
 
-  .mark.pass {
+  .pass .mark {
     background: var(--green);
   }
 
-  .mark.fail {
+  .fail .mark {
     background: var(--red);
   }
 
-  .mark.skip {
+  .skip .mark {
     background: var(--faint);
   }
 
-  .cname {
+  .checks .name {
     color: var(--dim);
   }
 
-  .cdetail {
+  .checks .detail {
     color: var(--text);
+    overflow-wrap: anywhere;
+  }
+
+  .fail .detail {
+    color: var(--red);
+  }
+
+  .checks .remedy {
+    grid-column: 3;
+    color: var(--amber);
+    font-size: 12px;
+  }
+
+  .rows {
+    margin-top: 22px;
+  }
+
+  .row {
+    display: flex;
+    align-items: baseline;
+    gap: 16px;
+    padding: 9px 0;
+    border-bottom: 1px solid var(--line);
+  }
+
+  .row .k {
+    flex: none;
+    width: 108px;
+    color: var(--dim);
+    font-size: 12.5px;
+  }
+
+  .row .v {
+    flex: 1;
+    min-width: 0;
+    text-align: right;
+    font-size: 12.5px;
+    display: flex;
+    justify-content: flex-end;
+    align-items: baseline;
+    gap: 8px;
+    overflow: hidden;
+  }
+
+  .row .v.dim {
+    color: var(--dim);
+  }
+
+  .row .v.small,
+  .small {
+    font-size: 11.5px;
+  }
+
+  .path {
+    color: var(--faint);
+    font-size: 11px;
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
+    direction: rtl;
+    text-align: left;
+    max-width: 62%;
   }
 
-  .remedy {
+  .ok {
+    color: var(--green);
+  }
+
+  .off {
     color: var(--amber);
-    padding-left: 20px;
-    padding-bottom: 4px;
+  }
+
+  .muted {
+    color: var(--faint);
+  }
+
+  .err {
+    margin: 14px 0 0;
+    font-size: 12px;
+    color: var(--red);
+    overflow-wrap: anywhere;
+  }
+
+  .foot {
+    margin: 18px 0 0;
     font-size: 11.5px;
+    color: var(--faint);
+    display: flex;
+    align-items: center;
+    gap: 7px;
+  }
+
+  .link {
+    color: var(--dim);
+    font-size: 11.5px;
+    text-decoration: underline;
+    text-decoration-color: var(--line-2);
+    text-underline-offset: 3px;
+  }
+
+  .link:hover {
+    color: var(--text);
+    text-decoration-color: var(--accent);
   }
 </style>

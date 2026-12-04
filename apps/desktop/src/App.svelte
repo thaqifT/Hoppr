@@ -12,9 +12,19 @@
   let view = $state<View>("status");
   let snap = $state<Snapshot | null>(null);
 
+  const tabs: { id: View; label: string }[] = [
+    { id: "status", label: "Status" },
+    { id: "activity", label: "Activity" },
+    { id: "settings", label: "Settings" },
+  ];
+
   async function refresh() {
     snap = await api.snapshot();
   }
+
+  const live = $derived(!!snap && snap.warp_connected && snap.running);
+  const tone = $derived(!snap ? "grey" : snap.last_error ? "red" : live ? "green" : "amber");
+  const stateWord = $derived(!snap ? "" : snap.last_error ? "Fault" : live ? "Live" : "Waiting");
 
   onMount(() => {
     refresh();
@@ -23,12 +33,10 @@
 
     let stopNav: (() => void) | undefined;
     listen<string>("navigate", (e) => {
-      if (e.payload === "status" || e.payload === "activity" || e.payload === "settings") {
-        view = e.payload as View;
-      }
+      const p = e.payload;
+      if (p === "status" || p === "activity" || p === "settings") view = p;
     }).then((un) => (stopNav = un));
 
-    // Keyboard is the native menu's job, but these are cheap and local.
     const onKey = (e: KeyboardEvent) => {
       const meta = e.metaKey || e.ctrlKey;
       if (meta && e.key === ",") {
@@ -52,31 +60,38 @@
 {#if snap}
   <div class="shell">
     <TitleBar platform={snap.platform} />
-    <div class="body">
-      <nav class="side">
-        <button class="item" class:on={view === "status"} onclick={() => (view = "status")}>
-          <span class="dot {snap.warp_connected ? 'green' : 'amber'}"></span>
-          Status
-        </button>
-        <button class="item" class:on={view === "activity"} onclick={() => (view = "activity")}>
-          <span class="ico">≡</span>
-          Activity
-        </button>
-        <button class="item" class:on={view === "settings"} onclick={() => (view = "settings")}>
-          <span class="ico">⚙</span>
-          Settings
-        </button>
-      </nav>
-      <main class="main">
-        {#if view === "status"}
-          <StatusView {snap} {refresh} />
-        {:else if view === "activity"}
-          <ActivityView />
-        {:else}
-          <SettingsView {snap} onSaved={refresh} />
-        {/if}
-      </main>
+
+    <div class="tool">
+      <div class="seg" role="tablist" aria-label="Sections">
+        {#each tabs as t (t.id)}
+          <button
+            role="tab"
+            aria-selected={view === t.id}
+            class:on={view === t.id}
+            onclick={() => (view = t.id)}>{t.label}</button
+          >
+        {/each}
+      </div>
+
+      <div class="now">
+        <span class="dot {tone}"></span>
+        <span class="word">{stateWord}</span>
+      </div>
     </div>
+
+    <main class="content scroll">
+      {#key view}
+        <div class="pane">
+          {#if view === "status"}
+            <StatusView {snap} {refresh} />
+          {:else if view === "activity"}
+            <ActivityView />
+          {:else}
+            <SettingsView {snap} onSaved={refresh} />
+          {/if}
+        </div>
+      {/key}
+    </main>
   </div>
 {:else}
   <div class="boot"></div>
@@ -90,60 +105,73 @@
     background: var(--bg);
   }
 
-  .body {
-    flex: 1;
-    display: flex;
-    min-height: 0;
-  }
-
-  .side {
-    width: 164px;
+  .tool {
     flex: none;
-    padding: 10px 8px;
-    display: flex;
-    flex-direction: column;
-    gap: 2px;
-    border-right: 1px solid var(--line-soft);
-    background: #0d0f13;
-  }
-
-  .item {
+    height: var(--tool-h);
     display: flex;
     align-items: center;
-    gap: 9px;
-    width: 100%;
-    text-align: left;
-    padding: 7px 9px;
-    border: 0;
-    border-radius: 7px;
-    background: transparent;
-    color: var(--dim);
-    font-size: 12.5px;
+    justify-content: space-between;
+    padding: 0 14px;
+    border-bottom: 1px solid var(--line);
+    background: var(--sink);
+    -webkit-app-region: no-drag;
   }
 
-  .item:hover {
-    background: rgba(255, 255, 255, 0.045);
-    color: var(--text);
-  }
-
-  .item.on {
-    background: rgba(255, 255, 255, 0.075);
-    color: var(--text);
-  }
-
-  .ico {
-    width: 8px;
-    display: inline-block;
-    text-align: center;
-    color: var(--faint);
-    font-size: 12px;
-  }
-
-  .main {
-    flex: 1;
+  .seg {
     display: flex;
-    min-width: 0;
+    gap: 2px;
+    padding: 2px;
+    border-radius: 7px;
+    background: rgba(255, 255, 255, 0.045);
+  }
+
+  .seg button {
+    height: 24px;
+    padding: 0 12px;
+    border-radius: 5px;
+    font-size: 12.5px;
+    font-weight: 500;
+    color: var(--dim);
+    transition: background 110ms linear, color 110ms linear;
+  }
+
+  .seg button:hover {
+    color: var(--text);
+  }
+
+  .seg button.on {
+    background: var(--raise);
+    color: var(--text);
+    box-shadow: 0 1px 2px rgba(0, 0, 0, 0.4), inset 0 0 0 1px var(--line);
+  }
+
+  .now {
+    display: flex;
+    align-items: center;
+    gap: 7px;
+    font-size: 12px;
+    color: var(--dim);
+  }
+
+  .word {
+    letter-spacing: 0.01em;
+  }
+
+  .content {
+    flex: 1;
     min-height: 0;
+  }
+
+  .pane {
+    padding: 22px 22px 26px;
+    animation: enter 160ms var(--ease) both;
+  }
+
+  @keyframes enter {
+    from {
+      opacity: 0;
+      transform: translateY(3px);
+    }
   }
 
   .boot {

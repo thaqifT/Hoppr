@@ -3,129 +3,100 @@
   import { invoke } from "@tauri-apps/api/core";
 
   let lines = $state<string[]>([]);
-  let pane: HTMLDivElement | undefined = $state();
   let follow = $state(true);
+  let box: HTMLDivElement | undefined = $state();
 
   async function pull() {
     try {
-      lines = await invoke<string[]>("tail_log", { lines: 300 });
-      if (follow) queueMicrotask(() => pane?.scrollTo({ top: pane.scrollHeight }));
+      const text = await invoke<string>("tail_log", { lines: 400 });
+      lines = text.split("\n").filter((l) => l.length > 0);
+      if (follow) queueMicrotask(() => box && (box.scrollTop = box.scrollHeight));
     } catch {
-      // the log may not exist yet; keep the pane empty rather than shouting
+      /* the log may not exist yet */
     }
   }
 
   onMount(() => {
     pull();
-    const id = setInterval(pull, 2000);
-    return () => clearInterval(id);
+    const t = setInterval(pull, 1500);
+    return () => clearInterval(t);
   });
 
   function onScroll() {
-    if (!pane) return;
-    follow = pane.scrollHeight - pane.scrollTop - pane.clientHeight < 24;
+    if (!box) return;
+    follow = box.scrollHeight - box.scrollTop - box.clientHeight < 30;
   }
 </script>
 
-<div class="view">
-  <div class="bar">
-    <span class="label">opencode.log</span>
-    <span class="faint">{lines.length} lines</span>
-    <span class="spacer"></span>
-    <label class="follow">
-      <input type="checkbox" bind:checked={follow} />
-      follow
-    </label>
-  </div>
-  <div class="pane scroll mono" bind:this={pane} onscroll={onScroll}>
-    {#if lines.length === 0}
-      <div class="empty">nothing logged yet</div>
-    {:else}
-      {#each lines as line, i (i)}
-        <div class="ln">{line}</div>
-      {/each}
-    {/if}
-  </div>
+<div class="head">
+  <span class="count num">{lines.length} lines</span>
+  <span class="spacer"></span>
+  <button class="btn sm quiet" class:on={follow} onclick={() => (follow = !follow)}>
+    {follow ? "Following" : "Follow"}
+  </button>
+  <button class="btn sm quiet" onclick={pull}>Refresh</button>
+</div>
+
+<div class="log scroll" bind:this={box} onscroll={onScroll}>
+  {#if lines.length === 0}
+    <p class="empty">Nothing written yet. OpenCode logs appear here as it runs.</p>
+  {:else}
+    {#each lines as line, i (i)}
+      <p class="ln">{line}</p>
+    {/each}
+  {/if}
 </div>
 
 <style>
-  .view {
-    padding: 14px 16px 16px;
-    display: flex;
-    flex-direction: column;
-    gap: 8px;
-    flex: 1;
-    min-height: 0;
-  }
-
-  .bar {
+  .head {
     display: flex;
     align-items: center;
-    gap: 10px;
-    padding: 0 2px;
+    gap: 6px;
+    margin-bottom: 10px;
   }
 
-  .label {
-    color: var(--text);
-    font-size: 12px;
-    font-weight: 600;
+  .count {
+    font-size: 11.5px;
+    color: var(--faint);
   }
 
   .spacer {
     flex: 1;
   }
 
-  .faint {
-    color: var(--faint);
-    font-size: 11.5px;
+  .btn.on {
+    color: var(--accent);
   }
 
-  .follow {
-    display: flex;
-    align-items: center;
-    gap: 5px;
-    color: var(--dim);
-    font-size: 11.5px;
-  }
-
-  .follow input {
-    appearance: none;
-    width: 12px;
-    height: 12px;
-    border-radius: 3px;
+  .log {
+    height: calc(100vh - var(--title-h) - var(--tool-h) - 96px);
+    min-height: 180px;
+    padding: 10px 12px;
+    border-radius: var(--r);
+    background: var(--sink);
     border: 1px solid var(--line);
-    background: var(--panel-2);
-    margin: 0;
-  }
-
-  .follow input:checked {
-    background: #2f6f4f;
-    border-color: #3d8a63;
-  }
-
-  .pane {
-    flex: 1;
-    min-height: 0;
-    background: var(--panel);
-    border: 1px solid var(--line);
-    border-radius: var(--radius);
-    padding: 8px 10px;
     user-select: text;
     cursor: text;
   }
 
   .ln {
+    margin: 0;
+    font-family: ui-monospace, "SF Mono", "Cascadia Mono", "Consolas", monospace;
+    font-size: 11.5px;
+    line-height: 1.55;
+    color: #b9b2a8;
     white-space: pre-wrap;
-    word-break: break-word;
-    color: #a9b3c2;
-    font-size: 11px;
-    line-height: 1.5;
-    padding: 1px 0;
+    overflow-wrap: anywhere;
+    tab-size: 2;
+  }
+
+  .ln:nth-child(n) {
+    border-left: 0;
   }
 
   .empty {
+    margin: 0;
+    font-size: 12.5px;
     color: var(--faint);
-    font-size: 11.5px;
-    padding: 4px 2px;
   }
 </style>
