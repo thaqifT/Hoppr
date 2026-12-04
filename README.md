@@ -1,3 +1,5 @@
+<img src="assets/banner.png" alt="Hoppr — fresh egress for OpenCode, local-only, zero telemetry" width="100%">
+
 # Hoppr
 
 Fresh egress for OpenCode on macOS and Windows.
