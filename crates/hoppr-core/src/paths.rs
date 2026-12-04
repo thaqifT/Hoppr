@@ -8,18 +8,13 @@ use std::path::{Path, PathBuf};
 /// `%USERPROFILE%` on Windows, `$HOME` everywhere else.
 pub fn home() -> PathBuf {
     #[cfg(windows)]
-    {
-        if let Some(p) = std::env::var_os("USERPROFILE") {
-            return PathBuf::from(p);
-        }
-    }
+    const HOME_VAR: &str = "USERPROFILE";
     #[cfg(not(windows))]
-    {
-        if let Some(p) = std::env::var_os("HOME") {
-            return PathBuf::from(p);
-        }
-    }
-    PathBuf::from(".")
+    const HOME_VAR: &str = "HOME";
+
+    std::env::var_os(HOME_VAR)
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from("."))
 }
 
 /// Where settings, state and the agent marker live.
@@ -33,30 +28,29 @@ pub fn data_dir() -> PathBuf {
         if let Some(p) = std::env::var_os("LOCALAPPDATA") {
             return PathBuf::from(p).join("Hoppr");
         }
+        home().join("AppData").join("Local").join("Hoppr")
     }
     #[cfg(target_os = "macos")]
     {
-        return home()
+        home()
             .join("Library")
             .join("Application Support")
-            .join("Hoppr");
+            .join("Hoppr")
     }
     #[cfg(all(not(windows), not(target_os = "macos")))]
     {
-        if let Some(p) = std::env::var_os("XDG_DATA_HOME") {
-            return PathBuf::from(p).join("hoppr");
+        match std::env::var_os("XDG_DATA_HOME") {
+            Some(p) => PathBuf::from(p).join("hoppr"),
+            None => home().join(".local").join("share").join("hoppr"),
         }
-        return home().join(".local").join("share").join("hoppr");
     }
-    #[cfg(windows)]
-    home().join("AppData").join("Local").join("Hoppr")
 }
 
 /// Where the local log file goes. macOS expects `~/Library/Logs`.
 pub fn log_dir() -> PathBuf {
     #[cfg(target_os = "macos")]
     {
-        return home().join("Library").join("Logs").join("Hoppr");
+        home().join("Library").join("Logs").join("Hoppr")
     }
     #[cfg(not(target_os = "macos"))]
     {
