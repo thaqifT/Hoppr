@@ -17,7 +17,9 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [macos-14, macos-13, windows-latest, ubuntu-22.04]
+        # macos-13 and macos-14 are retired on hosted runners: jobs on those
+        # labels queue forever or come back cancelled before they start.
+        os: [macos-latest, windows-latest, ubuntu-22.04]
 
     steps:
       - uses: actions/checkout@v4
@@ -36,6 +38,20 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: ". -> target"
+
+      # The desktop crate embeds the frontend through tauri::generate_context!,
+      # which reads tauri.conf.json at compile time and needs ../dist to exist.
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: apps/desktop/package-lock.json
+
+      - name: Build frontend
+        working-directory: apps/desktop
+        run: |
+          npm ci
+          npm run build
 
       - name: fmt
         run: cargo fmt --all -- --check
@@ -60,3 +76,9 @@ jobs:
         working-directory: apps/desktop
       - run: npm run build
         working-directory: apps/desktop
+      - name: Check the bundle is small
+        working-directory: apps/desktop
+        run: |
+          size=$(du -sk dist | cut -f1)
+          echo "dist is ${size} kB"
+          test "$size" -lt 512
