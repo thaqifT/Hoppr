@@ -75,6 +75,9 @@ pub struct Runtime {
     pub last_error: Option<String>,
     pub started_at: u64,
     pub history: Vec<HopRecord>,
+    /// When the current egress address was first seen. Restarting the app must
+    /// not restart this clock — the tunnel did not move just because we did.
+    pub egress_since: u64,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]

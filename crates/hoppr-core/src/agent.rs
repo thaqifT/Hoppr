@@ -55,6 +55,10 @@ pub struct Snapshot {
     /// Newest last. Capped so a long-running install cannot grow the state file
     /// without a ceiling.
     pub history: Vec<HopRecord>,
+    /// Milliseconds since the current egress address was first seen. 0 when no
+    /// address has ever been read, so the UI can tell "just started" from "held
+    /// for a while" instead of showing a fresh zero as a long hold.
+    pub egress_since: u64,
     pub cooldown_remaining: u64,
     pub wired: bool,
     pub wiring_path: String,
@@ -63,6 +67,9 @@ pub struct Snapshot {
     pub opencode_found: bool,
     pub opencode_path: Option<String>,
     pub log_path: String,
+    /// Where Hoppr keeps its own config and log. Distinct from `log_path`,
+    /// which is OpenCode's log — the About card used to show the wrong one.
+    pub data_dir: String,
     pub incidents: u64,
     pub last_error: Option<String>,
     pub metrics: MetricsView,
@@ -92,6 +99,7 @@ impl Snapshot {
             last_hop_ms: 0,
             last_hop_at: 0,
             history: Vec::new(),
+            egress_since: 0,
             cooldown_remaining: 0,
             wired: wiring.wired,
             wiring_path: wiring.path.display().to_string(),
@@ -99,6 +107,7 @@ impl Snapshot {
             opencode_found: oc.is_some(),
             opencode_path: oc.as_ref().map(|p| p.display().to_string()),
             log_path: paths::opencode_log().display().to_string(),
+            data_dir: paths::data_dir().display().to_string(),
             incidents: 0,
             last_error: None,
             metrics: MetricsView::default(),
@@ -150,6 +159,7 @@ impl Agent {
         snap.last_hop_ms = persisted.runtime.last_hop_ms;
         snap.last_hop_at = persisted.runtime.last_hop_at;
         snap.history = persisted.runtime.history.clone();
+        snap.egress_since = persisted.runtime.egress_since;
 
         let (epoch_tx, epoch_rx) = watch::channel(0u64);
         let (stop_tx, stop_rx) = watch::channel(false);
@@ -356,6 +366,9 @@ impl Agent {
             }
             if let Some(a) = &after {
                 snap.egress = Some(a.clone());
+                // A hop is a fresh egress by definition; the clock restarts even
+                // if WARP handed back the same /64, because that is a new tunnel.
+                snap.egress_since = now_ms();
             }
             if let Some(e) = &last_err {
                 snap.last_error = Some(e.to_string());
@@ -439,6 +452,13 @@ impl Agent {
                             Ok(e) => {
                                 tracing::info!(ip = %e.ip, colo = ?e.colo, "egress read");
                                 let mut snap = self.inner.snapshot.write().await;
+                                // The address changing on its own (WARP
+                                // reconnecting, a different machine coming up)
+                                // is a real event for the hold clock.
+                                let moved = snap.egress.as_ref().map(|p| p.ip != e.ip).unwrap_or(true);
+                                if moved || snap.egress_since == 0 {
+                                    snap.egress_since = now_ms();
+                                }
                                 snap.egress = Some(e);
                             }
                             // Silent here once cost a day: the card said "no
@@ -554,6 +574,7 @@ impl Agent {
             last_error: snap.last_error.clone(),
             started_at: snap.started_at,
             history: snap.history.clone(),
+            egress_since: snap.egress_since,
         };
         let p = Persisted { settings, runtime };
         if let Err(e) = crate::state::save(&self.inner.persisted_path, &p) {

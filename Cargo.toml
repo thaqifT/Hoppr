@@ -3,10 +3,10 @@ members = ["crates/hoppr-core", "crates/hoppr-cli", "apps/desktop/src-tauri"]
 resolver = "2"
 
 [workspace.package]
-version = "0.1.0"
+version = "0.2.0-beta.1"
 edition = "2021"
 license = "MIT"
-repository = "https://github.com/hoppr/hoppr"
+repository = "https://github.com/thaqifT/Hoppr"
 rust-version = "1.77"
 
 [workspace.dependencies]

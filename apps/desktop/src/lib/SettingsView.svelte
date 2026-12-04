@@ -1,5 +1,6 @@
 <script lang="ts">
   import { api, type Settings, type Snapshot } from "./api";
+  import Icon from "./Icon.svelte";
 
   let { snap, onSaved }: { snap: Snapshot; onSaved: () => void } = $props();
 
@@ -141,6 +142,52 @@
   </div>
 </div>
 
+<div class="card">
+  <header>
+    <span class="title"><span class="idx">04</span> About</span>
+    <span class="micro">v{snap.version} · {snap.platform === "macos" ? "macOS" : "Windows"}</span>
+  </header>
+  <div class="pad">
+    <p class="note">
+      Hoppr moves OpenCode's egress through Cloudflare WARP and rotates it when the free
+      limit appears. It reads your OpenCode log and database, drives <code>warp-cli</code>,
+      and writes one JSON config. No account, no server, no telemetry.
+    </p>
+
+    <div class="aboutgrid">
+      <div class="field">
+        <span class="micro">Data folder</span>
+        <span class="inset" title={snap.data_dir}>{snap.data_dir}</span>
+      </div>
+      <div class="field">
+        <span class="micro">Keys</span>
+        <span class="keys">
+          <kbd>Œ˜/Ctrl</kbd><kbd>1</kbd><kbd>2</kbd><kbd>3</kbd> views
+          <kbd>Œ˜/Ctrl</kbd><kbd>,</kbd> settings
+          <kbd>Œ˜/Ctrl</kbd><kbd>H</kbd> hop
+        </span>
+      </div>
+    </div>
+
+    <div class="links">
+      <button class="btn sm" onclick={() => api.openUrl("https://github.com/thaqifT/Hoppr")}>
+        Source <Icon name="external" size={11} />
+      </button>
+      <button class="btn sm" onclick={() => api.openUrl("https://github.com/thaqifT/Hoppr/releases")}>
+        Releases <Icon name="external" size={11} />
+      </button>
+      <button class="btn sm" onclick={() => api.openUrl("https://developers.cloudflare.com/warp-client/")}>
+        WARP docs <Icon name="external" size={11} />
+      </button>
+    </div>
+
+    <p class="credit">
+      MIT. Based on OpenHop by the OpenHop contributors and Opencode Unlimited by
+      ShadowySphinx.
+    </p>
+  </div>
+</div>
+
 <style>
   .rowend { display: flex; align-items: center; gap: 8px; }
   .err {
@@ -152,4 +199,58 @@
   .ports .field + .field { margin-top: 0; }
   .ports .in::-webkit-outer-spin-button,
   .ports .in::-webkit-inner-spin-button { appearance: none; margin: 0; }
+
+  .note {
+    margin: 0 0 12px;
+    font-size: 11.5px;
+    line-height: 1.55;
+    color: var(--mute);
+    max-width: 62ch;
+  }
+  .note code {
+    font-family: var(--mono);
+    font-size: 10.5px;
+    background: var(--paper-2);
+    border: 1px solid var(--line);
+    border-radius: 2px;
+    padding: 0 3px;
+  }
+  .aboutgrid { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
+  .keys {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 4px;
+    font-family: var(--mono);
+    font-size: 9px;
+    letter-spacing: 0.1em;
+    text-transform: uppercase;
+    color: var(--mute);
+  }
+  .keys kbd {
+    font-family: var(--mono);
+    font-size: 9px;
+    color: var(--ink-soft);
+    background: var(--paper-2);
+    border: 1px solid var(--line-2);
+    border-bottom-width: 2px;
+    border-radius: 3px;
+    padding: 2px 5px;
+  }
+  .links { display: flex; gap: 7px; margin-top: 12px; }
+  .credit {
+    margin: 12px 0 0;
+    padding-top: 11px;
+    border-top: 1px solid var(--line);
+    font-family: var(--mono);
+    font-size: 9px;
+    letter-spacing: 0.08em;
+    line-height: 1.7;
+    color: var(--faint);
+    text-transform: uppercase;
+  }
+
+  @media (max-width: 700px) {
+    .aboutgrid { grid-template-columns: 1fr; }
+  }
 </style>

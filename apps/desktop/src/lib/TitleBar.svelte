@@ -143,9 +143,13 @@
     border-radius: 999px;
     padding: 5px 14px;
     cursor: pointer;
-    transition: background 130ms var(--ease), color 130ms var(--ease);
+    transition:
+      background 130ms var(--ease),
+      color 130ms var(--ease),
+      transform var(--press-ms) ease-out;
   }
   .tab:hover { color: var(--ink); }
+  .tab:active { transform: var(--press); }
   .tab.on { background: var(--ink); color: var(--paper); }
 
   .right { display: flex; align-items: center; justify-content: flex-end; gap: 10px; }
@@ -182,7 +186,13 @@
     background: var(--paper);
     color: var(--ink-soft);
     cursor: pointer;
+    transition:
+      border-color 120ms var(--ease),
+      color 120ms var(--ease),
+      background 120ms var(--ease),
+      transform var(--press-ms) ease-out;
   }
   .cap:hover { border-color: var(--ink); color: var(--ink); }
+  .cap:active { transform: var(--press); }
   .cap.close:hover { background: #c42b1c; border-color: #c42b1c; color: #fff; }
 </style>

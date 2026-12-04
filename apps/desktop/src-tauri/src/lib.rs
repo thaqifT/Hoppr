@@ -225,6 +225,36 @@ async fn quit_app(app: AppHandle) {
     app.exit(0);
 }
 
+/// Open one of a short list of links in the real browser. The webview must not
+/// be able to launch arbitrary URLs — that turns a UI bug into a way to run
+/// something on the user's machine — so the target is matched against a fixed
+/// list and rejected otherwise.
+#[tauri::command]
+async fn open_url(url: String) -> Result<(), String> {
+    const ALLOWED: [&str; 4] = [
+        "https://github.com/thaqifT/Hoppr",
+        "https://github.com/thaqifT/Hoppr/releases",
+        "https://developers.cloudflare.com/warp-client/",
+        "https://opencode.ai",
+    ];
+    if !ALLOWED.contains(&url.as_str()) {
+        return Err("link not allowed".to_string());
+    }
+
+    #[cfg(target_os = "windows")]
+    let mut cmd = std::process::Command::new("rundll32");
+    #[cfg(target_os = "windows")]
+    cmd.arg("url.dll,FileProtocolHandler");
+    #[cfg(target_os = "macos")]
+    let mut cmd = std::process::Command::new("open");
+    #[cfg(all(unix, not(target_os = "macos")))]
+    let mut cmd = std::process::Command::new("xdg-open");
+
+    cmd.arg(&url);
+    cmd.spawn().map_err(|e| e.to_string())?;
+    Ok(())
+}
+
 fn show_main(app: &AppHandle) {
     if let Some(w) = app.get_webview_window("main") {
         let _ = w.show();
@@ -273,6 +303,7 @@ pub fn run() {
             tail_log,
             platform_info,
             open_data_dir,
+            open_url,
             quit_app,
         ])
         .on_menu_event(|app, event| {
@@ -564,6 +595,7 @@ fn build_window(app: &AppHandle, shared: &Arc<Shared>) -> tauri::Result<()> {
 fn start_broadcast(app: AppHandle, shared: Arc<Shared>) {
     tauri::async_runtime::spawn(async move {
         let mut last = Tone::Grey;
+        let mut last_tip: Option<String> = None;
         loop {
             tokio::time::sleep(Duration::from_secs(1)).await;
 
@@ -583,6 +615,22 @@ fn start_broadcast(app: AppHandle, shared: Arc<Shared>) {
                     let _ = tray.set_icon(Some(tray_image(tone)));
                 }
                 last = tone;
+            }
+
+            // The tooltip is the one place the address is visible without
+            // opening the window. Only rewritten when it changes, so the tray
+            // is not touched every second.
+            let tip = match (&snap.egress, snap.wired) {
+                (Some(e), true) => format!("Hoppr · {} · {} · wired", e.ip, e.colo.as_deref().unwrap_or("—")),
+                (Some(e), false) => format!("Hoppr · {} · {} · not wired", e.ip, e.colo.as_deref().unwrap_or("—")),
+                (None, true) => "Hoppr · reading egress · wired".to_string(),
+                (None, false) => "Hoppr · reading egress · not wired".to_string(),
+            };
+            if last_tip.as_deref() != Some(tip.as_str()) {
+                if let Some(tray) = app.tray_by_id("main") {
+                    let _ = tray.set_tooltip(Some(&tip));
+                }
+                last_tip = Some(tip);
             }
         }
     });

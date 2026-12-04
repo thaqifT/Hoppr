@@ -2,11 +2,13 @@ import "./app.css";
 import App from "./App.svelte";
 import { mount } from "svelte";
 
-// The webview has no history, no reload and no zoom — those three are what
-// make a page feel like a page. This is the only place the shell touches them.
+// A webview's default context menu is a browser menu: Reload, Save as, Print,
+// Inspect. None of those belong to this app, and there is no native equivalent
+// to offer on read-only chrome. Text fields keep the platform menu because
+// cut/copy/paste is real editing; everything else is swallowed.
 window.addEventListener("contextmenu", (e) => {
   const t = e.target as HTMLElement | null;
-  if (!t?.closest(".scroll, input, textarea")) e.preventDefault();
+  if (!t?.closest("input, textarea, .log")) e.preventDefault();
 });
 
 window.addEventListener(

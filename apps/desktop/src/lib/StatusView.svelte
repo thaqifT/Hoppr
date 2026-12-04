@@ -1,5 +1,7 @@
 <script lang="ts">
+  import { onMount } from "svelte";
   import { api, type Check, type Snapshot } from "./api";
+  import Icon from "./Icon.svelte";
 
   let { snap, refresh }: { snap: Snapshot; refresh: () => void } = $props();
 
@@ -10,13 +12,16 @@
   let checks = $state<Check[] | null>(null);
   let settle = $state(false);
   let copied = $state(false);
+  // Drives the hold clock. The snapshot carries the start stamp; the elapsed
+  // time has to be local or it would only move when a broadcast arrived.
+  let tick = $state(0);
   // Plain variable on purpose. As $state this would be a dependency of the
   // effect that writes it, and Svelte 5 tears the tree down on that cycle.
   let prevIp: string | null = null;
 
-  const ip = $derived(snap.egress?.ip ?? (snap.warp_connected ? "reading…" : "no address"));
+  const ip = $derived(snap.egress?.ip ?? (snap.warp_connected ? "reading€¦" : "no address"));
   const tunnelled = $derived(!!snap.egress?.warp);
-  const colo = $derived(snap.egress?.colo ?? "—");
+  const colo = $derived(snap.egress?.colo ?? "€”");
 
   $effect(() => {
     const now = ip;
@@ -61,6 +66,23 @@
     Math.max(1, ...snap.history.map((h) => h.ms)),
   );
 
+  /** How long the current address has been the address. */
+  const held = $derived.by(() => {
+    tick; // dependency: the clock is the point
+    if (!snap.egress_since) return "";
+    const s = Math.max(0, Math.round((Date.now() - snap.egress_since) / 1000));
+    const h = Math.floor(s / 3600);
+    const m = Math.floor((s % 3600) / 60);
+    const sec = s % 60;
+    const pad = (n: number) => String(n).padStart(2, "0");
+    return h > 0 ? `${h}:${pad(m)}:${pad(sec)}` : `${pad(m)}:${pad(sec)}`;
+  });
+
+  $effect(() => {
+    const t = setInterval(() => tick++, 1000);
+    return () => clearInterval(t);
+  });
+
   async function copyIp() {
     if (!snap.egress) return;
     try {
@@ -79,7 +101,7 @@
     try {
       const r = await api.hop();
       if (r.moved) {
-        message = `Moved ${(r.before ?? "?").slice(0, 20)} → ${(r.after ?? "?").slice(0, 20)} in ${(r.ms / 1000).toFixed(1)} s.`;
+        message = `Moved ${(r.before ?? "?").slice(0, 20)} †’ ${(r.after ?? "?").slice(0, 20)} in ${(r.ms / 1000).toFixed(1)} s.`;
         messageKind = "ok";
       } else if (!r.verified) {
         message = `Connected in ${(r.ms / 1000).toFixed(1)} s, but the address before the hop could not be read, so the move is unproven.`;
@@ -129,6 +151,19 @@
       refresh();
     }
   }
+
+  // Œ˜H / Ctrl+H hops without hunting for the button. Only while this view is
+  // mounted, so it cannot fire from behind Settings.
+  onMount(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "h") {
+        e.preventDefault();
+        if (!busy) hop();
+      }
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  });
 </script>
 
 <section class="panel">
@@ -136,11 +171,11 @@
     <span class="ch"><span class="dot"></span>CH. 01 <b>// EGRESS TUNNEL</b></span>
     <span class="path">
       hoppr <b>:{snap.proxy_port}</b>
-      <span class="arw">──▸</span>
+      <span class="arw">”€”€–¸</span>
       <span class="chip" class:on={tunnelled} class:off={!tunnelled}>
         <span class="dot"></span>{tunnelled ? "Tunnelled" : "Direct"}
       </span>
-      <span class="arw">──▸</span>
+      <span class="arw">”€”€–¸</span>
       warp <b>:{snap.warp_proxy_port}</b> {colo}
     </span>
   </div>
@@ -152,11 +187,18 @@
   </div>
 
   <div class="hero-body">
-    <div class="cap">Cloudflare WARP · edge IPv6</div>
+    <div class="caprow">
+      <span class="cap">Cloudflare WARP · edge IPv6</span>
+      {#if held}
+        <span class="held" title="How long this address has been the address">
+          <span class="tickdot"></span>held {held}
+        </span>
+      {/if}
+    </div>
     <div class="iprow">
       <div class="hero-ip" class:settling={settle}>{ip}</div>
-      <button class="copy" class:done={copied} onclick={copyIp} title="Copy address">
-        {copied ? "Copied" : "Copy"}
+      <button class="copy" class:done={copied} onclick={copyIp} title={copied ? "Copied" : "Copy address"} aria-label="Copy address">
+        <Icon name={copied ? "check" : "copy"} size={12} />
       </button>
     </div>
     <div class="hero-foot">
@@ -164,13 +206,25 @@
         {#if tunnelled}
           SCOPE: {snap.allowlist_only ? "OPENCODE ONLY" : "ALL TRAFFIC"} · TELEMETRY: OFF
         {:else}
-          <span class="warn">NOT TUNNELLED — traffic is leaving on the host address</span>
+          <span class="warn">NOT TUNNELLED €” traffic is leaving on the host address</span>
         {/if}
       </div>
       <div class="hero-actions">
-        <button class="btn primary" disabled={busy} onclick={hop}>⚡ Hop now</button>
-        <button class="btn ghost-dark" disabled={busy} onclick={doctor}>Run doctor</button>
-        <button class="btn ghost-dark" disabled={busy} onclick={sendContinue}>Send continue</button>
+        <button class="btn primary" disabled={busy} onclick={hop} title="Hop now (Ctrl+H)">
+          <Icon name="hop" size={13} />
+          {hopping ? "Hopping€¦" : "Hop now"}
+        </button>
+        <button class="btn ghost-dark" disabled={busy} onclick={doctor} title="Run the twelve checks">
+          <Icon name="doctor" size={13} />
+          Doctor
+        </button>
+        <button class="btn ghost-dark" disabled={busy} onclick={sendContinue} title="Send continue to the last session">
+          <Icon name="send" size={13} />
+          Continue
+        </button>
+        {#if snap.cooldown_remaining > 0}
+          <span class="cool">cooling {snap.cooldown_remaining}s</span>
+        {/if}
       </div>
     </div>
   </div>
@@ -181,7 +235,7 @@
 {/if}
 
 {#if checks}
-  <div class="card" style="margin-top:14px">
+  <div class="card" style="margin-top:var(--s4)">
     <header>
       <span class="title"><span class="idx">03</span> Doctor</span>
       <span class="micro">{checks.filter((c) => c.state === "Pass").length} of {checks.length} passing</span>
@@ -190,10 +244,15 @@
       <div class="checks">
         {#each checks as c (c.name)}
           <div class="check">
-            <span class="mk {c.state.toLowerCase()}">{c.state === "Pass" ? "✓" : c.state === "Fail" ? "✕" : "–"}</span>
+            <span class="mk {c.state.toLowerCase()}">
+              <Icon
+                name={c.state === "Pass" ? "check" : c.state === "Fail" ? "cross" : "dash"}
+                size={11}
+              />
+            </span>
             <span class="nm">{c.name}</span>
             <span class="dt">{c.detail}</span>
-            {#if c.remedy}<span class="rm">→ {c.remedy}</span>{/if}
+            {#if c.remedy}<span class="rm">†’ {c.remedy}</span>{/if}
           </div>
         {/each}
       </div>
@@ -201,7 +260,7 @@
   </div>
 {/if}
 
-<div class="grid2" style="margin-top:14px">
+<div class="grid2" style="margin-top:var(--s4)">
   <div class="card">
     <header>
       <span class="title"><span class="idx">01</span> OpenCode wiring</span>
@@ -224,13 +283,16 @@
         <span class="micro">Watching log</span>
         <span class="inset" title={snap.log_path}>{snap.log_path}</span>
       </div>
+      {#if !snap.opencode_found}
+        <p class="miss">OpenCode was not found on PATH, so there is nothing to wire. Install it, or set HOPPR_OPENCODE_BIN.</p>
+      {/if}
     </div>
   </div>
 
   <div class="card">
     <header>
       <span class="title"><span class="idx">02</span> Rotation counters</span>
-      <span class="micro">Last {lastHopLabel}</span>
+      <span class="micro">Last hop {lastHopLabel}</span>
     </header>
     <div class="pad">
       <div class="tiles">
@@ -245,7 +307,7 @@
         <div class="tile">
           <span class="micro">Traffic</span>
           <span class="v">
-            {snap.metrics.tunnels} <small>tunnels · ↑{bytes(snap.metrics.bytes_up)} ↓{bytes(snap.metrics.bytes_down)}</small>
+            {snap.metrics.tunnels} <small>tunnels · †‘{bytes(snap.metrics.bytes_up)} †“{bytes(snap.metrics.bytes_down)}</small>
           </span>
         </div>
         <div class="tile">
@@ -285,7 +347,7 @@
 </div>
 
 {#if snap.usage}
-  <div class="card" style="margin-top:14px">
+  <div class="card" style="margin-top:var(--s4)">
     <header>
       <span class="title"><span class="idx">04</span> Token usage</span>
       <span class="micro">
@@ -326,30 +388,66 @@
 
   /* Hero: the address gets the whole width, controls sit under it. Sharing a
      row with three buttons is what made a 26-character IPv6 wrap. */
-  .hero-body { display: block; padding: 14px 15px 15px; }
+  .hero-body { display: block; padding: var(--s4); }
 
-  .iprow { display: flex; align-items: center; gap: 12px; margin: 6px 0 10px; }
+  .caprow { display: flex; align-items: baseline; justify-content: space-between; gap: 12px; }
+  .cap {
+    font-family: var(--mono);
+    font-size: 9px;
+    letter-spacing: 0.14em;
+    text-transform: uppercase;
+    color: #8e897d;
+  }
+  .held {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    font-family: var(--mono);
+    font-size: 9px;
+    letter-spacing: 0.13em;
+    text-transform: uppercase;
+    color: #8e897d;
+    font-variant-numeric: tabular-nums;
+  }
+  .tickdot {
+    width: 4px;
+    height: 4px;
+    border-radius: 50%;
+    background: var(--accent);
+    animation: breathe 2.4s ease-in-out infinite;
+  }
+
+  .iprow { display: flex; align-items: center; gap: var(--s3); margin: var(--s2) 0 var(--s3); }
   .hero-ip { flex: 1; min-width: 0; margin: 0; }
 
   .copy {
     flex: 0 0 auto;
-    font-family: var(--mono);
-    font-size: 9px;
-    letter-spacing: 0.12em;
-    text-transform: uppercase;
+    display: grid;
+    place-items: center;
+    width: 26px;
+    height: 24px;
     color: #b6b1a4;
     background: transparent;
     border: 1px solid rgba(255, 255, 255, 0.22);
     border-radius: 3px;
-    padding: 5px 9px;
+    padding: 0;
     cursor: pointer;
-    transition: color 120ms var(--ease), border-color 120ms var(--ease);
+    transition: color 120ms var(--ease), border-color 120ms var(--ease), background 120ms var(--ease);
   }
-  .copy:hover { color: #f4f3ee; border-color: rgba(255, 255, 255, 0.5); }
+  .copy:hover { color: #f4f3ee; border-color: rgba(255, 255, 255, 0.5); background: rgba(255, 255, 255, 0.06); }
   .copy.done { color: #86e0ae; border-color: rgba(78, 201, 138, 0.55); }
+  .copy:active { transform: var(--press); }
 
   .hero-foot { display: flex; align-items: center; justify-content: space-between; gap: 16px; flex-wrap: wrap; }
-  .hero-actions { display: flex; gap: 8px; }
+  .hero-actions { display: flex; align-items: center; gap: var(--s2); }
+  .cool {
+    font-family: var(--mono);
+    font-size: 9px;
+    letter-spacing: 0.12em;
+    text-transform: uppercase;
+    color: #8e897d;
+    padding-left: 2px;
+  }
 
   /* Chips sitting on the black hero: paper chips glare there. */
   .panel :global(.chip) {
@@ -369,8 +467,8 @@
   .panel :global(.chip.off .dot) { background: #e5564a; }
 
   /* Hop cadence: bar height is duration, colour is whether the address moved. */
-  .hist { margin-top: 11px; }
-  .hist .micro { display: block; margin-bottom: 5px; }
+  .hist { margin-top: var(--s3); }
+  .hist .micro { display: block; margin-bottom: var(--s1); }
   .bars {
     display: flex;
     align-items: flex-end;
@@ -414,7 +512,7 @@
     border-radius: 3px;
     overflow: hidden;
   }
-  .usage .tile { padding: 11px 12px 12px; }
+  .usage .tile { padding: var(--s3); }
   .usage .v.big { font-size: 21px; letter-spacing: -0.03em; }
   .usage .v.big small { font-size: 13px; color: var(--faint); padding: 0 2px; }
 

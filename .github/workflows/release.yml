@@ -135,8 +135,14 @@ jobs:
           files: out/*
           name: Hoppr ${{ github.ref_name }}
           draft: false
-          prerelease: false
+          # A tag carrying a semver pre-release suffix (v0.2.0-beta.1) publishes as a
+          # pre-release, so GitHub does not hand it to anyone as "latest".
+          prerelease: ${{ contains(github.ref_name, '-') }}
           body: |
+            > **Beta.** First build aimed at macOS. Expect rough edges; the Windows
+            > build is the one that has had the most hours on it. Report anything that
+            > breaks in the repo's issues.
+
             Hoppr moves OpenCode's egress through Cloudflare WARP, clears the client-side
             free-limit lock, and sends `continue`. It talks to `warp-cli` and `opencode`
             on localhost, and to nothing else.

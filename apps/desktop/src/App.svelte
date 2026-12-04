@@ -6,6 +6,7 @@
   import ActivityView from "./lib/ActivityView.svelte";
   import SettingsView from "./lib/SettingsView.svelte";
   import { api, onState, type Snapshot } from "./lib/api";
+  import Icon from "./lib/Icon.svelte";
 
   type View = "status" | "activity" | "settings";
 
@@ -118,8 +119,11 @@
 
   <footer class="foot">
     <span class="left">
-      <button class="link" onclick={() => api.openDataDir()}>⧉ Data folder</button>
-      <span>{footLeft}</span>
+      <button class="link" onclick={() => api.openDataDir()} title="Open the Hoppr data folder">
+        <Icon name="folder" size={11} />
+        Data folder
+      </button>
+      <span class="fnote">{footLeft}</span>
     </span>
     <span class="right">HOPPR {snap.version} · {os} &nbsp;&nbsp;/&nbsp;&nbsp; LOCAL-ONLY · ZERO TELEMETRY</span>
   </footer>

@@ -52,6 +52,7 @@ export type Snapshot = {
   last_hop_ms: number;
   last_hop_at: number;
   history: HopRecord[];
+  egress_since: number;
   cooldown_remaining: number;
   wired: boolean;
   wiring_path: string;
@@ -59,6 +60,7 @@ export type Snapshot = {
   opencode_found: boolean;
   opencode_path: string | null;
   log_path: string;
+  data_dir: string;
   incidents: number;
   last_error: string | null;
   metrics: Metrics;
@@ -108,6 +110,7 @@ export const api = {
   resume: () => invoke<string>("resume_last"),
   tailLog: (lines: number) => invoke<string[]>("tail_log", { lines }),
   openDataDir: () => invoke<void>("open_data_dir"),
+  openUrl: (url: string) => invoke<void>("open_url", { url }),
   quit: () => invoke<void>("quit_app"),
 };
 
