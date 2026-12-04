@@ -2,7 +2,7 @@
   /**
    * One stroke weight, one grid, one set of caps. Every glyph is drawn on a
    * 24px box with 1.5px strokes so a 13px icon and a 16px icon read as the
-   * same drawing at different sizes €” which is the whole trick to not looking
+   * same drawing at different sizes — which is the whole trick to not looking
    * like a pile of borrowed SVGs.
    */
   type Name =

@@ -162,9 +162,9 @@
       <div class="field">
         <span class="micro">Keys</span>
         <span class="keys">
-          <kbd>Œ˜/Ctrl</kbd><kbd>1</kbd><kbd>2</kbd><kbd>3</kbd> views
-          <kbd>Œ˜/Ctrl</kbd><kbd>,</kbd> settings
-          <kbd>Œ˜/Ctrl</kbd><kbd>H</kbd> hop
+          <kbd>⌘/Ctrl</kbd><kbd>1</kbd><kbd>2</kbd><kbd>3</kbd> views
+          <kbd>⌘/Ctrl</kbd><kbd>,</kbd> settings
+          <kbd>⌘/Ctrl</kbd><kbd>H</kbd> hop
         </span>
       </div>
     </div>

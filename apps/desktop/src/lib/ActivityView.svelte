@@ -109,7 +109,7 @@
     {:else if shown.length === 0}
       <div class="empty">
         <span class="t">No match</span>
-        <span class="p">Nothing in the last {lines.length} lines contains €œ{query}€.</span>
+        <span class="p">Nothing in the last {lines.length} lines contains “{query}”.</span>
       </div>
     {:else}
       {#each shown as l, i (i)}

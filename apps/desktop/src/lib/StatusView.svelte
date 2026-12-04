@@ -19,9 +19,9 @@
   // effect that writes it, and Svelte 5 tears the tree down on that cycle.
   let prevIp: string | null = null;
 
-  const ip = $derived(snap.egress?.ip ?? (snap.warp_connected ? "reading€¦" : "no address"));
+  const ip = $derived(snap.egress?.ip ?? (snap.warp_connected ? "reading…" : "no address"));
   const tunnelled = $derived(!!snap.egress?.warp);
-  const colo = $derived(snap.egress?.colo ?? "€”");
+  const colo = $derived(snap.egress?.colo ?? "—");
 
   $effect(() => {
     const now = ip;
@@ -101,7 +101,7 @@
     try {
       const r = await api.hop();
       if (r.moved) {
-        message = `Moved ${(r.before ?? "?").slice(0, 20)} †’ ${(r.after ?? "?").slice(0, 20)} in ${(r.ms / 1000).toFixed(1)} s.`;
+        message = `Moved ${(r.before ?? "?").slice(0, 20)} → ${(r.after ?? "?").slice(0, 20)} in ${(r.ms / 1000).toFixed(1)} s.`;
         messageKind = "ok";
       } else if (!r.verified) {
         message = `Connected in ${(r.ms / 1000).toFixed(1)} s, but the address before the hop could not be read, so the move is unproven.`;
@@ -152,7 +152,7 @@
     }
   }
 
-  // Œ˜H / Ctrl+H hops without hunting for the button. Only while this view is
+  // ⌘H / Ctrl+H hops without hunting for the button. Only while this view is
   // mounted, so it cannot fire from behind Settings.
   onMount(() => {
     const onKey = (e: KeyboardEvent) => {
@@ -171,11 +171,11 @@
     <span class="ch"><span class="dot"></span>CH. 01 <b>// EGRESS TUNNEL</b></span>
     <span class="path">
       hoppr <b>:{snap.proxy_port}</b>
-      <span class="arw">”€”€–¸</span>
+      <span class="arw">──▸</span>
       <span class="chip" class:on={tunnelled} class:off={!tunnelled}>
         <span class="dot"></span>{tunnelled ? "Tunnelled" : "Direct"}
       </span>
-      <span class="arw">”€”€–¸</span>
+      <span class="arw">──▸</span>
       warp <b>:{snap.warp_proxy_port}</b> {colo}
     </span>
   </div>
@@ -206,13 +206,13 @@
         {#if tunnelled}
           SCOPE: {snap.allowlist_only ? "OPENCODE ONLY" : "ALL TRAFFIC"} · TELEMETRY: OFF
         {:else}
-          <span class="warn">NOT TUNNELLED €” traffic is leaving on the host address</span>
+          <span class="warn">NOT TUNNELLED — traffic is leaving on the host address</span>
         {/if}
       </div>
       <div class="hero-actions">
         <button class="btn primary" disabled={busy} onclick={hop} title="Hop now (Ctrl+H)">
           <Icon name="hop" size={13} />
-          {hopping ? "Hopping€¦" : "Hop now"}
+          {hopping ? "Hopping…" : "Hop now"}
         </button>
         <button class="btn ghost-dark" disabled={busy} onclick={doctor} title="Run the twelve checks">
           <Icon name="doctor" size={13} />
@@ -252,7 +252,7 @@
             </span>
             <span class="nm">{c.name}</span>
             <span class="dt">{c.detail}</span>
-            {#if c.remedy}<span class="rm">†’ {c.remedy}</span>{/if}
+            {#if c.remedy}<span class="rm">→ {c.remedy}</span>{/if}
           </div>
         {/each}
       </div>
@@ -307,7 +307,7 @@
         <div class="tile">
           <span class="micro">Traffic</span>
           <span class="v">
-            {snap.metrics.tunnels} <small>tunnels · †‘{bytes(snap.metrics.bytes_up)} †“{bytes(snap.metrics.bytes_down)}</small>
+            {snap.metrics.tunnels} <small>tunnels · ↑{bytes(snap.metrics.bytes_up)} ↓{bytes(snap.metrics.bytes_down)}</small>
           </span>
         </div>
         <div class="tile">

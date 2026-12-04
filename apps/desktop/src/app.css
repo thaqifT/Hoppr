@@ -1,4 +1,4 @@
-/* Hoppr €” Swiss instrument panel.
+/* Hoppr — Swiss instrument panel.
    Cream paper, black hero, one orange. Everything squared, nothing rounded
    past 6px, borders are hairlines and they mean something. */
 
@@ -27,7 +27,7 @@
   --ease: cubic-bezier(0.22, 1, 0.36, 1);
 
   /* One spacing scale, 4px base. Every gap, pad and margin below is a step on
-     it €” no 7px, no 9px, no 11px. The whole panel reads as one grid or it
+     it — no 7px, no 9px, no 11px. The whole panel reads as one grid or it
      reads as a pile. */
   --s1: 4px;
   --s2: 8px;
