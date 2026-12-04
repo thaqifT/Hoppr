@@ -12,6 +12,13 @@ crate-type = ["staticlib", "cdylib", "rlib"]
 [build-dependencies]
 tauri-build = { version = "2", features = [] }
 
+# Without `custom-protocol` Tauri treats the binary as a dev build and tries to
+# load `devUrl` (localhost:5183) instead of the assets embedded in the binary.
+# `cargo build --release` alone does NOT enable it — only `tauri build` does.
+[features]
+default = ["custom-protocol"]
+custom-protocol = ["tauri/custom-protocol"]
+
 [dependencies]
 tauri = { version = "2", features = ["tray-icon", "image-png"] }
 tauri-plugin-single-instance = "2"
