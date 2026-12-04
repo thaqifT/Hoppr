@@ -27,10 +27,15 @@ fn main() {
         })
         .unwrap();
     println!("chats={} projects={}", row.0, row.1);
-    println!("in={} out={} reason={} cache_r={} cache_w={} cost={}",
-        row.2, row.3, row.4, row.5, row.6, row.7);
+    println!(
+        "in={} out={} reason={} cache_r={} cache_w={} cost={}",
+        row.2, row.3, row.4, row.5, row.6, row.7
+    );
     let total = row.2 + row.3 + row.4 + row.5 + row.6;
     println!("total={}", total);
     let mut st2 = c.prepare("SELECT COUNT(*) FROM project").unwrap();
-    println!("project_rows={}", st2.query_row([], |r| r.get::<_, i64>(0)).unwrap());
+    println!(
+        "project_rows={}",
+        st2.query_row([], |r| r.get::<_, i64>(0)).unwrap()
+    );
 }

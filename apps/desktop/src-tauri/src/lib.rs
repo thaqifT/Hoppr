@@ -621,8 +621,16 @@ fn start_broadcast(app: AppHandle, shared: Arc<Shared>) {
             // opening the window. Only rewritten when it changes, so the tray
             // is not touched every second.
             let tip = match (&snap.egress, snap.wired) {
-                (Some(e), true) => format!("Hoppr · {} · {} · wired", e.ip, e.colo.as_deref().unwrap_or("—")),
-                (Some(e), false) => format!("Hoppr · {} · {} · not wired", e.ip, e.colo.as_deref().unwrap_or("—")),
+                (Some(e), true) => format!(
+                    "Hoppr · {} · {} · wired",
+                    e.ip,
+                    e.colo.as_deref().unwrap_or("—")
+                ),
+                (Some(e), false) => format!(
+                    "Hoppr · {} · {} · not wired",
+                    e.ip,
+                    e.colo.as_deref().unwrap_or("—")
+                ),
                 (None, true) => "Hoppr · reading egress · wired".to_string(),
                 (None, false) => "Hoppr · reading egress · not wired".to_string(),
             };

@@ -455,7 +455,8 @@ impl Agent {
                                 // The address changing on its own (WARP
                                 // reconnecting, a different machine coming up)
                                 // is a real event for the hold clock.
-                                let moved = snap.egress.as_ref().map(|p| p.ip != e.ip).unwrap_or(true);
+                                let moved =
+                                    snap.egress.as_ref().map(|p| p.ip != e.ip).unwrap_or(true);
                                 if moved || snap.egress_since == 0 {
                                     snap.egress_since = now_ms();
                                 }
