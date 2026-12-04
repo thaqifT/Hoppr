@@ -1,4 +1,4 @@
-<img src="assets/banner.png" alt="Hoppr — fresh egress for OpenCode, local-only, zero telemetry" width="100%">
+<img src="assets/banner.jpg" alt="Hoppr - fresh egress for OpenCode, local-only, zero telemetry" width="100%">
 
 # Hoppr
 
