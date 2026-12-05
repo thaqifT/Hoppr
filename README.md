@@ -4,7 +4,7 @@
   <a href="LICENSE"><img alt="licence: MIT" src="https://img.shields.io/badge/licence-MIT-f2661b?style=flat-square&amp;labelColor=131210"></a>
   <img alt="platform: macOS + Windows" src="https://img.shields.io/badge/platform-macOS%20%2B%20Windows-f2661b?style=flat-square&amp;labelColor=131210">
   <img alt="built with Rust and Tauri 2" src="https://img.shields.io/badge/built%20with-Rust%20%2B%20Tauri%202-f2661b?style=flat-square&amp;labelColor=131210">
-  <a href="https://github.com/thaqifT/Hoppr/releases/tag/v0.1.0"><img alt="release: v0.1.0" src="https://img.shields.io/badge/release-v0.1.0-f2661b?style=flat-square&amp;labelColor=131210"></a>
+  <a href="https://github.com/thaqifT/Hoppr/releases"><img alt="release: v0.2.0-beta.5" src="https://img.shields.io/badge/release-v0.2.0--beta.5-f2661b?style=flat-square&amp;labelColor=131210"></a>
 </p>
 
 <p align="center">

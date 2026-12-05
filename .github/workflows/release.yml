@@ -170,8 +170,9 @@ jobs:
             ## Both
 
             - Requires [OpenCode](https://opencode.ai) installed.
-            - First run: press **Doctor** to confirm every row is green, then **Wire** in
-              Settings to point OpenCode at Hoppr, then **Hop now**.
+            - First run: press **Doctor** to confirm every row is green. Hoppr wires
+              OpenCode automatically on launch; if it was already open, its background
+              service is restarted for you. Then press **Hop now**.
             - `SHA256SUMS-*.txt` is attached so you can verify what you downloaded.
 
             Nothing is sent anywhere: no telemetry, no update pings, no accounts. See

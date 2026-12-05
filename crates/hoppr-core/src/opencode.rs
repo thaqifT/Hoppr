@@ -129,6 +129,30 @@ pub fn wire(proxy_url: &str) -> Result<Vec<PathBuf>> {
     Ok(touched)
 }
 
+/// Ask OpenCode's background server to restart so it re-reads `service.json`.
+///
+/// Writing the file is not enough when OpenCode was already open: its service
+/// process was spawned with the old environment and the desktop reuses it.
+/// This is best-effort — an older OpenCode without the `service` command, or
+/// no running service, is not a failure worth surfacing.
+pub async fn restart_service() -> bool {
+    let Some(bin) = paths::find_opencode() else {
+        return false;
+    };
+
+    let run = tokio::process::Command::new(bin)
+        .args(["service", "restart"])
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .status();
+
+    matches!(
+        tokio::time::timeout(std::time::Duration::from_secs(20), run).await,
+        Ok(Ok(status)) if status.success()
+    )
+}
+
 /// Remove the variables Hoppr wrote, restoring the pre-Hoppr file if we have
 /// one. Never deletes a file the user had before.
 pub fn unwire() -> Result<Vec<PathBuf>> {

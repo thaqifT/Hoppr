@@ -158,6 +158,22 @@
     }
   }
 
+  async function wire() {
+    busy = true;
+    message = "";
+    try {
+      await api.wire();
+      message = "OpenCode wired. If it was already open, its background service was restarted.";
+      messageKind = "ok";
+    } catch (e) {
+      message = String(e);
+      messageKind = "bad";
+    } finally {
+      busy = false;
+      refresh();
+    }
+  }
+
   // ⌘H / Ctrl+H hops without hunting for the button. Only while this view is
   // mounted, so it cannot fire from behind Settings.
   onMount(() => {
@@ -270,8 +286,18 @@
   <div class="card">
     <header>
       <span class="title"><span class="idx">{num(base)}</span> OpenCode wiring</span>
-      <span class="chip" class:on={snap.wired} class:off={!snap.wired}>
-        <span class="dot"></span>{snap.wired ? "Wired" : "Not wired"}
+      <span class="rowend">
+        <span class="chip" class:on={snap.wired} class:off={!snap.wired}>
+          <span class="dot"></span>{snap.wired ? "Wired" : "Not wired"}
+        </span>
+        {#if !snap.wired}
+          <button
+            class="btn sm"
+            disabled={busy}
+            onclick={wire}
+            title="Point OpenCode at Hoppr through its own service.json"
+          >Wire</button>
+        {/if}
       </span>
     </header>
     <div class="pad">
@@ -521,6 +547,8 @@
   .usage .tile { padding: var(--s3); }
   .usage .v.big { font-size: 21px; letter-spacing: -0.03em; }
   .usage .v.big small { font-size: 13px; color: var(--faint); padding: 0 2px; }
+
+  .rowend { display: flex; align-items: center; gap: 8px; }
 
   @media (max-width: 700px) {
     .usage { grid-template-columns: 1fr 1fr; }

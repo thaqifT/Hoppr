@@ -244,7 +244,7 @@ pub async fn run(settings: &Settings) -> Vec<Check> {
         out.push(Check::fail(
             "service.json",
             format!("{} not wired", wiring.path.display()),
-            "hoppr wire",
+            "Settings → Wire (or run hoppr wire)",
         ));
     }
 

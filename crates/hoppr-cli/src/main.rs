@@ -243,7 +243,11 @@ async fn cmd_wire() -> i32 {
             for p in paths_touched {
                 println!("wired {}", p.display());
             }
-            println!("start opencode again for it to take effect");
+            if opencode::restart_service().await {
+                println!("opencode service restarted");
+            } else {
+                println!("start opencode again for it to take effect");
+            }
             0
         }
         Err(e) => {
@@ -325,7 +329,12 @@ async fn cmd_run(args: &[String]) -> i32 {
     if should_wire {
         let url = format!("http://127.0.0.1:{}", s.hoppr_proxy_port);
         match opencode::wire(&url) {
-            Ok(_) => println!("opencode wired → {url}"),
+            Ok(_) => {
+                println!("opencode wired → {url}");
+                if opencode::restart_service().await {
+                    println!("opencode service restarted");
+                }
+            }
             Err(e) => eprintln!("wiring failed (continuing): {e}"),
         }
     }

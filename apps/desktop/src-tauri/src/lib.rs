@@ -133,6 +133,20 @@ async fn wire_opencode(shared: SharedState<'_>) -> Result<Vec<String>, String> {
         .clone();
     let url = format!("http://127.0.0.1:{}", settings.hoppr_proxy_port);
     let touched = opencode::wire(&url).map_err(|e| e.to_string())?;
+
+    // Writing the file only affects the next service start. If OpenCode is
+    // already open, ask its background server to restart now.
+    if opencode::restart_service().await {
+        tracing::info!("opencode service restarted");
+    }
+
+    // The window's snapshot is what the wiring chip reads. Refresh it now so
+    // the chip flips immediately instead of waiting for the ten-second status
+    // tick after the user has already seen "wired" in the button.
+    if let Some(agent) = shared.agent.lock().ok().and_then(|g| g.clone()) {
+        agent.refresh().await;
+    }
+
     Ok(touched
         .into_iter()
         .map(|p| p.display().to_string())
@@ -140,8 +154,13 @@ async fn wire_opencode(shared: SharedState<'_>) -> Result<Vec<String>, String> {
 }
 
 #[tauri::command]
-async fn unwire_opencode() -> Result<Vec<String>, String> {
+async fn unwire_opencode(shared: SharedState<'_>) -> Result<Vec<String>, String> {
     let touched = opencode::unwire().map_err(|e| e.to_string())?;
+
+    if let Some(agent) = shared.agent.lock().ok().and_then(|g| g.clone()) {
+        agent.refresh().await;
+    }
+
     Ok(touched
         .into_iter()
         .map(|p| p.display().to_string())
@@ -356,7 +375,36 @@ pub fn run() {
 
             // The proxy and the watcher come up before the window, so the very
             // first paint already has a real address instead of a spinner.
-            match tauri::async_runtime::block_on(Agent::start(persisted.settings.clone())) {
+            let mut restart_opencode = false;
+            let started = tauri::async_runtime::block_on(async {
+                match Agent::start(persisted.settings.clone()).await {
+                    Ok((agent, addr)) => {
+                        // `hoppr run` wires OpenCode before it serves traffic.
+                        // The window has to do the same: a GUI user should not
+                        // have to find Settings → Wire before their traffic is
+                        // actually proxied. Skipped when something else already
+                        // points OpenCode at us.
+                        let port = addr.port();
+                        if !opencode::status(port).wired {
+                            let url = format!("http://127.0.0.1:{port}");
+                            match opencode::wire(&url) {
+                                Ok(touched) => {
+                                    restart_opencode = true;
+                                    tracing::info!(files = touched.len(), %url, "opencode wired")
+                                }
+                                Err(e) => tracing::warn!(error = %e, "could not wire opencode"),
+                            }
+                        }
+                        // Pick the new wiring state up before the snapshot is
+                        // first painted.
+                        agent.refresh().await;
+                        Ok::<_, hoppr_core::HopprError>((agent, addr))
+                    }
+                    Err(e) => Err(e),
+                }
+            });
+
+            match started {
                 Ok((agent, _addr)) => {
                     *shared.agent.lock().unwrap() = Some(agent);
                 }
@@ -364,6 +412,16 @@ pub fn run() {
                     tracing::warn!(error = %e, "agent failed to start");
                     *shared.start_error.lock().unwrap() = Some(e.to_string());
                 }
+            }
+
+            // Restarting OpenCode's service can take a moment; never hold the
+            // window back for it.
+            if restart_opencode {
+                tauri::async_runtime::spawn(async {
+                    if opencode::restart_service().await {
+                        tracing::info!("opencode service restarted");
+                    }
+                });
             }
 
             build_menu(&handle)?;

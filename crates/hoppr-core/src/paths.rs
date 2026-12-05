@@ -371,7 +371,10 @@ pub fn opencode_candidates() -> Vec<PathBuf> {
             .join("openhop")
             .join("bin")
             .join("opencode"),
-        // The desktop app, if it ships the binary inside the bundle.
+        // The desktop app ships the real CLI next to its resources. Prefer it
+        // over the Electron launcher: `Contents/MacOS/opencode` starts the
+        // window, it does not understand `run` or `service`.
+        PathBuf::from("/Applications/OpenCode.app/Contents/Resources/opencode-cli"),
         PathBuf::from("/Applications/OpenCode.app/Contents/MacOS/opencode"),
         PathBuf::from("/Applications/OpenCode.app/Contents/Resources/opencode"),
         // Homebrew on Apple silicon and Intel, then the usual system prefixes.
