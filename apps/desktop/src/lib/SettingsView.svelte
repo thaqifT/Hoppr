@@ -17,6 +17,8 @@
 
   let saved = $state(false);
   let note = $state("");
+  let diagCopied = $state(false);
+  let diagNote = $state("");
   let commitTimer: number | undefined;
 
   $effect(() => {
@@ -62,6 +64,18 @@
       onSaved();
     } catch (e) {
       note = String(e);
+    }
+  }
+
+  async function copyDiagnostics() {
+    diagNote = "";
+    try {
+      const text = await api.diagnostics();
+      await navigator.clipboard.writeText(text);
+      diagCopied = true;
+      window.setTimeout(() => (diagCopied = false), 1600);
+    } catch (e) {
+      diagNote = String(e);
     }
   }
 </script>
@@ -164,7 +178,8 @@
         <span class="keys">
           <kbd>⌘/Ctrl</kbd><kbd>1</kbd><kbd>2</kbd><kbd>3</kbd> views
           <kbd>⌘/Ctrl</kbd><kbd>,</kbd> settings
-          <kbd>⌘/Ctrl</kbd><kbd>H</kbd> hop
+          <kbd>⌘/Ctrl</kbd><kbd>H</kbd> hop here
+          <kbd>⌘/Ctrl</kbd><kbd>⇧</kbd><kbd>H</kbd> hop anywhere
         </span>
       </div>
     </div>
@@ -179,7 +194,12 @@
       <button class="btn sm" onclick={() => api.openUrl("https://developers.cloudflare.com/warp-client/")}>
         WARP docs <Icon name="external" size={11} />
       </button>
+      <button class="btn sm" onclick={copyDiagnostics} title="Version, doctor results, settings and the last 200 log lines">
+        {diagCopied ? "Copied" : "Copy diagnostics"}
+        <Icon name={diagCopied ? "check" : "copy"} size={11} />
+      </button>
     </div>
+    {#if diagNote}<p class="err">{diagNote}</p>{/if}
 
     <p class="credit">
       MIT. Based on OpenHop by the OpenHop contributors and Opencode Unlimited by

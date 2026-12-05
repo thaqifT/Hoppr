@@ -6,6 +6,7 @@ pub mod opencode;
 pub mod paths;
 pub mod proxy;
 pub mod resume;
+pub mod sessions;
 pub mod socks5;
 pub mod state;
 pub mod usage;

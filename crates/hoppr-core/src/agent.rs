@@ -19,7 +19,7 @@ use crate::opencode;
 use crate::paths;
 use crate::proxy::{Metrics, Proxy, ProxyConfig};
 use crate::resume;
-use crate::state::{now_ms, HopRecord, Persisted, Runtime, Settings};
+use crate::state::{now_ms, Event, EventKind, HopRecord, Persisted, Runtime, Settings};
 use crate::usage::{self, Usage};
 use crate::warp::WarpCli;
 use crate::watch::{Signal, Tailer};
@@ -27,6 +27,10 @@ use crate::watch::{Signal, Tailer};
 const STATUS_TICK: Duration = Duration::from_secs(10);
 const EGRESS_TICK: Duration = Duration::from_secs(60);
 const LOG_TICK: Duration = Duration::from_millis(500);
+
+/// Enough history to explain a day of limits without turning every snapshot
+/// into a document. The file stays small; the UI shows the newest slice.
+pub const MAX_EVENTS: usize = 200;
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 pub struct MetricsView {
@@ -55,6 +59,11 @@ pub struct Snapshot {
     /// Newest last. Capped so a long-running install cannot grow the state file
     /// without a ceiling.
     pub history: Vec<HopRecord>,
+    /// Limits, hops, continues and errors in order. Newest last.
+    pub events: Vec<Event>,
+    /// Whether the watcher will rotate on its own. The tray and notifications
+    /// need this to explain what happens next.
+    pub auto_hop: bool,
     /// Milliseconds since the current egress address was first seen. 0 when no
     /// address has ever been read, so the UI can tell "just started" from "held
     /// for a while" instead of showing a fresh zero as a long hold.
@@ -99,6 +108,8 @@ impl Snapshot {
             last_hop_ms: 0,
             last_hop_at: 0,
             history: Vec::new(),
+            events: Vec::new(),
+            auto_hop: settings.auto_hop,
             egress_since: 0,
             cooldown_remaining: 0,
             wired: wiring.wired,
@@ -159,6 +170,8 @@ impl Agent {
         snap.last_hop_ms = persisted.runtime.last_hop_ms;
         snap.last_hop_at = persisted.runtime.last_hop_at;
         snap.history = persisted.runtime.history.clone();
+        snap.events = persisted.runtime.events.clone();
+        snap.incidents = persisted.runtime.incidents;
         snap.egress_since = persisted.runtime.egress_since;
 
         let (epoch_tx, epoch_rx) = watch::channel(0u64);
@@ -254,6 +267,7 @@ impl Agent {
         snap.wired = wiring.wired;
         snap.wiring_url = wiring.proxy_url;
         snap.allowlist_only = settings.allowlist_only;
+        snap.auto_hop = settings.auto_hop;
         snap.proxy_port = settings.hoppr_proxy_port;
 
         let m = &self.inner.metrics;
@@ -353,6 +367,19 @@ impl Agent {
         let ms = started.elapsed().as_millis() as u64;
         *self.inner.last_hop.write().await = Some(Instant::now());
 
+        let message = if after.is_none() {
+            last_err
+                .as_ref()
+                .map(|e| e.to_string())
+                .unwrap_or_else(|| "hop failed".into())
+        } else if moved {
+            "new egress".to_string()
+        } else if !verified {
+            "connected — could not measure the address before the hop".to_string()
+        } else {
+            "connected, address unchanged after three rotations".to_string()
+        };
+
         {
             let mut snap = self.inner.snapshot.write().await;
             let at = now_ms();
@@ -373,22 +400,22 @@ impl Agent {
             if let Some(e) = &last_err {
                 snap.last_error = Some(e.to_string());
             }
+            push_event(
+                &mut snap,
+                Event {
+                    at,
+                    kind: EventKind::Hop,
+                    ms,
+                    moved,
+                    before: before.as_ref().map(|e| e.ip.clone()),
+                    after: after.as_ref().map(|e| e.ip.clone()),
+                    colo: after.as_ref().and_then(|e| e.colo.clone()),
+                    message: Some(message.clone()),
+                },
+            );
             snap.updated_at = now_ms();
         }
         self.refresh().await;
-
-        let message = if after.is_none() {
-            last_err
-                .as_ref()
-                .map(|e| e.to_string())
-                .unwrap_or_else(|| "hop failed".into())
-        } else if moved {
-            "new egress".to_string()
-        } else if !verified {
-            "connected — could not measure the address before the hop".to_string()
-        } else {
-            "connected, address unchanged after three rotations".to_string()
-        };
 
         Ok(HopReport {
             ok: after.is_some(),
@@ -416,7 +443,43 @@ impl Agent {
         };
 
         let url = format!("http://127.0.0.1:{}", settings.hoppr_proxy_port);
-        resume::continue_session(&opencode_bin, &session_id, &url, None).await
+        let result = resume::continue_session(&opencode_bin, &session_id, &url, None).await;
+
+        let mut snap = self.inner.snapshot.write().await;
+        match &result {
+            Ok(run) => push_event(
+                &mut snap,
+                Event {
+                    at: now_ms(),
+                    kind: EventKind::Continue,
+                    ms: run.elapsed_ms,
+                    message: Some(if run.ok {
+                        "continue sent".to_string()
+                    } else {
+                        format!(
+                            "continue exited {}",
+                            run.exit_code
+                                .map(|c| c.to_string())
+                                .unwrap_or_else(|| "?".into())
+                        )
+                    }),
+                    ..Event::default()
+                },
+            ),
+            Err(e) => push_event(
+                &mut snap,
+                Event {
+                    at: now_ms(),
+                    kind: EventKind::Error,
+                    message: Some(format!("continue failed: {e}")),
+                    ..Event::default()
+                },
+            ),
+        }
+        snap.updated_at = now_ms();
+        drop(snap);
+
+        result
     }
 
     fn spawn_status_loop(self, mut stop: watch::Receiver<bool>) {
@@ -487,7 +550,7 @@ impl Agent {
             let _ = tailer.start_at_end();
 
             let mut last_session: Option<String> = None;
-            let mut incidents = 0u64;
+            let mut incidents = self.inner.snapshot.read().await.incidents;
 
             loop {
                 tokio::select! {
@@ -521,7 +584,19 @@ impl Agent {
                     let mut s = self.inner.snapshot.write().await;
                     s.incidents = incidents;
                     s.last_error = Some("free limit reached".into());
+                    push_event(
+                        &mut s,
+                        Event {
+                            at: now_ms(),
+                            kind: EventKind::Limit,
+                            message: Some("free limit detected in the OpenCode log".into()),
+                            ..Event::default()
+                        },
+                    );
+                    s.updated_at = now_ms();
                 }
+                // The limit itself is worth keeping even when auto-hop is off.
+                self.persist().await;
                 tracing::warn!("free limit detected in log");
 
                 let settings = self.settings().await;
@@ -544,6 +619,7 @@ impl Agent {
                 match self.hop().await {
                     Ok(r) => {
                         tracing::info!(moved = r.moved, ms = r.ms, "hop complete");
+                        self.persist().await;
                         if let Some(session) = last_session.clone() {
                             tokio::time::sleep(Duration::from_millis(1200)).await;
                             match self.resume_last(Some(session)).await {
@@ -554,9 +630,25 @@ impl Agent {
                                 ),
                                 Err(e) => tracing::warn!(error = %e, "continue failed"),
                             }
+                            self.persist().await;
                         }
                     }
-                    Err(e) => tracing::warn!(error = %e, "hop failed"),
+                    Err(e) => {
+                        tracing::warn!(error = %e, "hop failed");
+                        let mut s = self.inner.snapshot.write().await;
+                        push_event(
+                            &mut s,
+                            Event {
+                                at: now_ms(),
+                                kind: EventKind::Error,
+                                message: Some(format!("hop failed: {e}")),
+                                ..Event::default()
+                            },
+                        );
+                        s.updated_at = now_ms();
+                        drop(s);
+                        self.persist().await;
+                    }
                 }
             }
             tracing::info!("watch loop stopped");
@@ -575,12 +667,25 @@ impl Agent {
             last_error: snap.last_error.clone(),
             started_at: snap.started_at,
             history: snap.history.clone(),
+            events: snap.events.clone(),
+            incidents: snap.incidents,
             egress_since: snap.egress_since,
         };
         let p = Persisted { settings, runtime };
         if let Err(e) = crate::state::save(&self.inner.persisted_path, &p) {
             tracing::warn!(error = %e, "could not persist state");
         }
+    }
+}
+
+/// Append one event, dropping the oldest when the ceiling is reached. Bounded
+/// in memory and on disk: a machine left running for a month must not turn its
+/// state file into a log of its own.
+fn push_event(snap: &mut Snapshot, event: Event) {
+    snap.events.push(event);
+    let over = snap.events.len().saturating_sub(MAX_EVENTS);
+    if over > 0 {
+        snap.events.drain(0..over);
     }
 }
 

@@ -118,9 +118,11 @@ Three views. Closing the window hides it; the tray keeps working.
   <img src="assets/ui-settings.png" width="49%" alt="Hoppr settings view: ports and timing, allowlist-only, auto-hop, autostart and tray behaviour">
 </p>
 
-**Status** is the instrument panel: the current edge address, the hop button, the wiring state, rotation counters and cadence, and token usage read out of OpenCode's own database — read-only, never uploaded. **Activity** tails the local log and marks the limit hits. **Settings** holds the ports, the allowlist switch, auto-hop, and whether the close button hides or quits.
+**Status** is the instrument panel: the current edge address, the hop button, the wiring state, rotation counters and cadence, and token usage read out of OpenCode's own database — read-only, never uploaded. **Continue** opens a picker of the most recent OpenCode sessions, read from the same database, so a nudge goes to the conversation you meant. **Activity** has two modes: the live log with limit hits highlighted, and a local history of limits, hops, continues and errors with success rate and average hop time. **Settings** holds the ports, the allowlist switch, auto-hop, and whether the close button hides or quits; **Copy diagnostics** puts a local report on the clipboard for bug reports.
 
-`⌘1` / `⌘2` / `⌘3` switch views (`Ctrl` on Windows), `⌘,` opens Settings, `⌘H` hops from the Status view.
+Hoppr sends native notifications when a free limit lands, a hop moves (or does not), WARP drops and OpenCode loses its wiring, so the tray app can stay closed until something needs you.
+
+`⌘1` / `⌘2` / `⌘3` switch views (`Ctrl` on Windows), `⌘,` opens Settings. `⌘⇧H` hops from anywhere, even while OpenCode is focused; `⌘H` hops from the Status view.
 
 ## Command line
 

@@ -64,6 +64,31 @@ pub struct HopRecord {
     pub moved: bool,
 }
 
+/// What happened, for the timeline. Kept separate from `HopRecord`: cadence
+/// only cares about rotations, while the history view also wants the limits
+/// that triggered them and the continues that followed.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum EventKind {
+    Limit,
+    Hop,
+    Continue,
+    #[default]
+    Error,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct Event {
+    pub at: u64,
+    pub kind: EventKind,
+    pub ms: u64,
+    pub moved: bool,
+    pub before: Option<String>,
+    pub after: Option<String>,
+    pub colo: Option<String>,
+    pub message: Option<String>,
+}
+
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Runtime {
@@ -75,6 +100,11 @@ pub struct Runtime {
     pub last_error: Option<String>,
     pub started_at: u64,
     pub history: Vec<HopRecord>,
+    /// Newest last. Bounded by [`MAX_EVENTS`](crate::agent::MAX_EVENTS).
+    pub events: Vec<Event>,
+    /// Limits seen across restarts. The snapshot used to reset this to zero
+    /// every launch, which made the history tile lie.
+    pub incidents: u64,
     /// When the current egress address was first seen. Restarting the app must
     /// not restart this clock — the tunnel did not move just because we did.
     pub egress_since: u64,
@@ -112,4 +142,34 @@ pub fn save(path: &Path, value: &Persisted) -> Result<()> {
     }
     std::fs::rename(&tmp, path)?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn state_written_before_the_timeline_still_loads() {
+        let old = r#"{
+            "settings": { "auto_hop": false },
+            "runtime": { "hops": 7, "last_hop_at": 123 }
+        }"#;
+        let p: Persisted = serde_json::from_str(old).expect("old state parses");
+        assert_eq!(p.runtime.hops, 7);
+        assert_eq!(p.runtime.last_hop_at, 123);
+        assert!(p.runtime.events.is_empty());
+        assert_eq!(p.runtime.incidents, 0);
+        assert!(!p.settings.auto_hop);
+    }
+
+    #[test]
+    fn event_kinds_use_the_wire_names_the_ui_reads() {
+        assert_eq!(serde_json::to_string(&EventKind::Limit).unwrap(), "\"limit\"");
+        assert_eq!(serde_json::to_string(&EventKind::Hop).unwrap(), "\"hop\"");
+        assert_eq!(
+            serde_json::to_string(&EventKind::Continue).unwrap(),
+            "\"continue\""
+        );
+        assert_eq!(serde_json::to_string(&EventKind::Error).unwrap(), "\"error\"");
+    }
 }

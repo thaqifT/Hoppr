@@ -30,7 +30,7 @@
   );
   const footLeft = $derived(
     view === "activity"
-      ? "TAILING LOCAL LOG FILE"
+      ? "TAILING LOCAL LOG AND HISTORY"
       : view === "settings"
         ? "CHANGES APPLY IMMEDIATELY"
         : "READS OPENCODE'S OWN DATABASE",
@@ -109,7 +109,7 @@
         {#if view === "status"}
           <StatusView {snap} {refresh} />
         {:else if view === "activity"}
-          <ActivityView />
+          <ActivityView {snap} />
         {:else}
           <SettingsView {snap} onSaved={refresh} />
         {/if}

@@ -1,6 +1,6 @@
 <script lang="ts">
   import { onMount } from "svelte";
-  import { api, type Check, type Snapshot } from "./api";
+  import { api, type Check, type SessionSummary, type Snapshot } from "./api";
   import Icon from "./Icon.svelte";
 
   let { snap, refresh }: { snap: Snapshot; refresh: () => void } = $props();
@@ -12,6 +12,10 @@
   let checks = $state<Check[] | null>(null);
   let settle = $state(false);
   let copied = $state(false);
+  let picker = $state(false);
+  let sessions = $state<SessionSummary[]>([]);
+  let loadingSessions = $state(false);
+  let sending = $state<string | null>(null);
   // Drives the hold clock. The snapshot carries the start stamp; the elapsed
   // time has to be local or it would only move when a broadcast arrived.
   let tick = $state(0);
@@ -142,20 +146,47 @@
     }
   }
 
-  async function sendContinue() {
+  async function sendContinue(session: string | null) {
+    sending = session ?? "last";
     busy = true;
     message = "";
     try {
-      const r = await api.resume();
+      const r = session ? await api.resumeSession(session) : await api.resume();
       message = `Continue sent. ${r}`;
       messageKind = "ok";
+      picker = false;
     } catch (e) {
       message = String(e);
       messageKind = "bad";
+      picker = false;
     } finally {
+      sending = null;
       busy = false;
       refresh();
     }
+  }
+
+  async function openPicker() {
+    picker = true;
+    loadingSessions = true;
+    message = "";
+    try {
+      sessions = await api.recentSessions();
+    } catch {
+      sessions = [];
+    } finally {
+      loadingSessions = false;
+    }
+  }
+
+  function closePicker() {
+    if (!sending) picker = false;
+  }
+
+  function folder(path: string) {
+    if (!path) return "unknown folder";
+    const parts = path.split("/").filter(Boolean);
+    return parts[parts.length - 1] ?? path;
   }
 
   async function wire() {
@@ -178,6 +209,10 @@
   // mounted, so it cannot fire from behind Settings.
   onMount(() => {
     const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape" && picker && !sending) {
+        picker = false;
+        return;
+      }
       if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "h") {
         e.preventDefault();
         if (!busy) hop();
@@ -232,7 +267,7 @@
         {/if}
       </div>
       <div class="hero-actions">
-        <button class="btn primary" disabled={busy} onclick={hop} title="Hop now (Ctrl+H)">
+        <button class="btn primary" disabled={busy} onclick={hop} title="Hop now (⌘⇧H anywhere)">
           <Icon name="hop" size={13} />
           {hopping ? "Hopping…" : "Hop now"}
         </button>
@@ -240,7 +275,7 @@
           <Icon name="doctor" size={13} />
           Doctor
         </button>
-        <button class="btn ghost-dark" disabled={busy} onclick={sendContinue} title="Send continue to the last session">
+        <button class="btn ghost-dark" disabled={busy} onclick={openPicker} title="Choose a session and send continue">
           <Icon name="send" size={13} />
           Continue
         </button>
@@ -410,6 +445,58 @@
   </div>
 {/if}
 
+{#if picker}
+  <div
+    class="scrim"
+    role="presentation"
+    onclick={(e) => {
+      if (e.target === e.currentTarget) closePicker();
+    }}
+  >
+    <div
+      class="picker"
+      role="dialog"
+      aria-modal="true"
+      aria-label="Continue an OpenCode session"
+      tabindex="-1"
+    >
+      <header>
+        <span class="title"><span class="idx">↳</span> Send continue</span>
+        <button class="x" onclick={closePicker} aria-label="Close" disabled={!!sending}>
+          <Icon name="cross" size={12} />
+        </button>
+      </header>
+      <div class="ppad">
+        <button class="session last" disabled={!!sending} onclick={() => sendContinue(null)}>
+          <span class="stitle">Last session in the log</span>
+          <span class="smeta">The session OpenCode wrote most recently</span>
+        </button>
+
+        {#if loadingSessions}
+          <p class="pnote">Reading OpenCode's own session database…</p>
+        {:else if sessions.length === 0}
+          <p class="pnote">
+            No sessions found in OpenCode's database. The last-session option still uses the log.
+          </p>
+        {:else}
+          {#each sessions as s (s.id)}
+            <button class="session" disabled={!!sending} onclick={() => sendContinue(s.id)}>
+              <span class="stitle">{s.title}</span>
+              <span class="smeta">
+                {folder(s.directory)} · {ago(s.updated_at)}{s.model ? ` · ${s.model}` : ""}
+              </span>
+            </button>
+          {/each}
+        {/if}
+
+        {#if sending}
+          <p class="pnote">Sending continue to {sending === "last" ? "the last session" : "session"}… this can take a moment.</p>
+        {/if}
+      </div>
+    </div>
+  </div>
+{/if}
+
 <style>
   .note {
     margin: 0 0 11px;
@@ -549,6 +636,105 @@
   .usage .v.big small { font-size: 13px; color: var(--faint); padding: 0 2px; }
 
   .rowend { display: flex; align-items: center; gap: 8px; }
+
+  /* Session picker. A sheet, not a browser popup: one list, one choice. */
+  .scrim {
+    position: fixed;
+    inset: 0;
+    z-index: 40;
+    display: grid;
+    place-items: center;
+    padding: var(--s6);
+    background: rgba(19, 18, 16, 0.46);
+    backdrop-filter: blur(2px);
+    animation: fadein 120ms var(--ease);
+  }
+  .picker {
+    width: min(560px, 100%);
+    max-height: min(70vh, 560px);
+    display: flex;
+    flex-direction: column;
+    background: var(--paper);
+    border: 1px solid var(--line-2);
+    border-radius: var(--r);
+    box-shadow: 0 22px 60px rgba(19, 18, 16, 0.28);
+    animation: rise 160ms var(--ease);
+    overflow: hidden;
+  }
+  .picker header {
+    flex: 0 0 auto;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    padding: 11px var(--s4);
+    border-bottom: 1px solid var(--line);
+  }
+  .picker .title { font-size: 12px; font-weight: 700; letter-spacing: 0.01em; }
+  .picker .idx {
+    font-family: var(--mono);
+    font-size: 9.5px;
+    color: var(--accent);
+    padding-right: 5px;
+  }
+  .picker .x {
+    display: grid;
+    place-items: center;
+    width: 24px;
+    height: 24px;
+    padding: 0;
+    color: var(--mute);
+    background: transparent;
+    border: 1px solid transparent;
+    border-radius: 3px;
+    cursor: pointer;
+  }
+  .picker .x:hover { color: var(--ink); border-color: var(--line-2); background: var(--paper-2); }
+  .ppad { overflow-y: auto; padding: var(--s2); }
+  .session {
+    display: block;
+    width: 100%;
+    text-align: left;
+    padding: 9px 11px;
+    border: 0;
+    border-radius: 3px;
+    background: transparent;
+    color: inherit;
+    cursor: pointer;
+    transition: background 100ms var(--ease);
+  }
+  .session:hover:not(:disabled) { background: var(--paper-2); }
+  .session:disabled { opacity: 0.55; cursor: default; }
+  .session.last { border-bottom: 1px solid var(--line); border-radius: 0; margin-bottom: 4px; }
+  .stitle {
+    display: block;
+    font-size: 12px;
+    font-weight: 600;
+    color: var(--ink);
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .smeta {
+    display: block;
+    margin-top: 2px;
+    font-family: var(--mono);
+    font-size: 9px;
+    letter-spacing: 0.06em;
+    color: var(--mute);
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .pnote {
+    margin: 6px 11px 8px;
+    font-family: var(--mono);
+    font-size: 9.5px;
+    line-height: 1.6;
+    letter-spacing: 0.05em;
+    color: var(--mute);
+  }
+  @keyframes fadein { from { opacity: 0; } to { opacity: 1; } }
+  @keyframes rise { from { opacity: 0; transform: translateY(6px) scale(0.99); } to { opacity: 1; transform: none; } }
 
   @media (max-width: 700px) {
     .usage { grid-template-columns: 1fr 1fr; }

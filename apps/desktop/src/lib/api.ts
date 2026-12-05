@@ -38,6 +38,31 @@ export type HopRecord = {
   moved: boolean;
 };
 
+/** What happened in the timeline. */
+export type EventKind = "limit" | "hop" | "continue" | "error";
+
+export type TimelineEvent = {
+  at: number;
+  kind: EventKind;
+  ms: number;
+  moved: boolean;
+  before: string | null;
+  after: string | null;
+  colo: string | null;
+  message: string | null;
+};
+
+/** A recent top-level OpenCode conversation, read from its own database. */
+export type SessionSummary = {
+  id: string;
+  title: string;
+  directory: string;
+  updated_at: number;
+  model: string | null;
+  cost: number;
+  tokens: number;
+};
+
 export type Snapshot = {
   running: boolean;
   platform: string;
@@ -52,6 +77,8 @@ export type Snapshot = {
   last_hop_ms: number;
   last_hop_at: number;
   history: HopRecord[];
+  events: TimelineEvent[];
+  auto_hop: boolean;
   egress_since: number;
   cooldown_remaining: number;
   wired: boolean;
@@ -111,6 +138,9 @@ export const api = {
   wire: () => invoke<void>("wire_opencode"),
   unwire: () => invoke<void>("unwire_opencode"),
   resume: () => invoke<string>("resume_last"),
+  recentSessions: () => invoke<SessionSummary[]>("recent_sessions"),
+  resumeSession: (session: string) => invoke<string>("resume_session", { session }),
+  diagnostics: () => invoke<string>("diagnostics"),
   tailLog: (lines: number) => invoke<string[]>("tail_log", { lines }),
   openDataDir: () => invoke<void>("open_data_dir"),
   openUrl: (url: string) => invoke<void>("open_url", { url }),

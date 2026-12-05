@@ -1,10 +1,13 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+use std::fmt::Write as _;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use hoppr_core::agent::{Agent, Snapshot};
 use hoppr_core::doctor::{self, Check};
+use hoppr_core::sessions;
 use hoppr_core::state::{load, save, Settings};
 use hoppr_core::{opencode, paths};
 use serde::Serialize;
@@ -13,11 +16,16 @@ use tauri::menu::{Menu, MenuItem, PredefinedMenuItem, Submenu};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
 use tauri::{AppHandle, Emitter, Manager, State, WebviewUrl, WebviewWindowBuilder};
 use tauri_plugin_autostart::MacosLauncher;
+use tauri_plugin_global_shortcut::{GlobalShortcutExt, ShortcutState};
+use tauri_plugin_notification::NotificationExt;
 
 struct Shared {
     agent: Mutex<Option<Agent>>,
     settings: Mutex<Settings>,
     start_error: Mutex<Option<String>>,
+    /// One hop at a time, whichever surface asked for it: button, menu, tray
+    /// or the global shortcut.
+    hop_busy: AtomicBool,
 }
 
 type SharedState<'a> = State<'a, Arc<Shared>>;
@@ -188,6 +196,125 @@ async fn resume_last(shared: SharedState<'_>) -> Result<String, String> {
 }
 
 #[tauri::command]
+async fn recent_sessions() -> Result<Vec<sessions::SessionSummary>, String> {
+    Ok(sessions::recent(&paths::opencode_db(), 12))
+}
+
+#[tauri::command]
+async fn resume_session(shared: SharedState<'_>, session: String) -> Result<String, String> {
+    let agent = shared
+        .agent
+        .lock()
+        .map_err(|_| "state poisoned".to_string())?
+        .clone()
+        .ok_or_else(|| "agent is not running".to_string())?;
+
+    let run = agent
+        .resume_last(Some(session))
+        .await
+        .map_err(|e| e.to_string())?;
+
+    Ok(format!(
+        "continue sent — exit {} in {} ms",
+        run.exit_code
+            .map(|c| c.to_string())
+            .unwrap_or_else(|| "?".into()),
+        run.elapsed_ms
+    ))
+}
+
+/// A single text blob the user can paste into a bug report. Everything here is
+/// local state they already own: no machine id, no account, no request bodies.
+#[tauri::command]
+async fn diagnostics(shared: SharedState<'_>) -> Result<String, String> {
+    let settings = shared
+        .settings
+        .lock()
+        .map_err(|_| "state poisoned".to_string())?
+        .clone();
+    let snap = snapshot_of(&shared).await;
+    let checks = doctor::run(&settings).await;
+    let log = tail_log(200).await.unwrap_or_default();
+
+    let mut out = String::new();
+    let _ = writeln!(out, "Hoppr diagnostics");
+    let _ = writeln!(out, "================");
+    let _ = writeln!(out, "version: {}", snap.version);
+    let _ = writeln!(out, "platform: {} {}", snap.platform, std::env::consts::ARCH);
+    let _ = writeln!(out, "generated: {} (unix ms)", hoppr_core::state::now_ms());
+    let _ = writeln!(out, "running: {}", snap.running);
+    let _ = writeln!(
+        out,
+        "warp: {} ({})",
+        if snap.warp_connected {
+            "connected"
+        } else {
+            "not connected"
+        },
+        snap.warp_version.as_deref().unwrap_or("unknown")
+    );
+    let _ = writeln!(
+        out,
+        "egress: {} ({})",
+        snap.egress
+            .as_ref()
+            .map(|e| e.ip.as_str())
+            .unwrap_or("none"),
+        snap.egress
+            .as_ref()
+            .and_then(|e| e.colo.as_deref())
+            .unwrap_or("—")
+    );
+    let _ = writeln!(
+        out,
+        "proxy: 127.0.0.1:{} → 127.0.0.1:{}",
+        snap.proxy_port, snap.warp_proxy_port
+    );
+    let _ = writeln!(
+        out,
+        "wired: {} ({})",
+        snap.wired,
+        snap.wiring_url.as_deref().unwrap_or("no proxy configured")
+    );
+    let _ = writeln!(out, "service file: {}", snap.wiring_path);
+    let _ = writeln!(
+        out,
+        "opencode: {}",
+        snap.opencode_path.as_deref().unwrap_or("not found")
+    );
+    let _ = writeln!(out, "log: {}", snap.log_path);
+    let _ = writeln!(out, "data dir: {}", snap.data_dir);
+    let _ = writeln!(out, "hops: {} · limits seen: {}", snap.hops, snap.incidents);
+    let _ = writeln!(out, "last error: {}", snap.last_error.as_deref().unwrap_or("none"));
+
+    let _ = writeln!(out, "\nsettings:");
+    let _ = writeln!(
+        out,
+        "{}",
+        serde_json::to_string_pretty(&settings).unwrap_or_else(|_| "{}".into())
+    );
+
+    let _ = writeln!(out, "\ndoctor:");
+    for c in &checks {
+        let _ = writeln!(
+            out,
+            "[{:?}] {} — {}",
+            c.state, c.name, c.detail
+        );
+        if let Some(r) = &c.remedy {
+            let _ = writeln!(out, "        → {r}");
+        }
+    }
+
+    let _ = writeln!(out, "\n{} (last {} lines):", snap.log_path, log.len());
+    for line in log {
+        let _ = writeln!(out, "{line}");
+    }
+
+    Ok(out)
+}
+
+#[tauri::command]
 async fn tail_log(lines: usize) -> Result<Vec<String>, String> {
     let path = paths::opencode_log();
     let text = match std::fs::read_to_string(&path) {
@@ -287,6 +414,38 @@ fn jump(app: &AppHandle, view: &str) {
     let _ = app.emit("navigate", view.to_string());
 }
 
+/// One hop path for every trigger surface. Returns immediately if a hop is
+/// already in flight so the global shortcut cannot start a second rotation on
+/// top of a button press.
+async fn trigger_hop(app: &AppHandle) {
+    let shared = app.state::<Arc<Shared>>().inner().clone();
+    if shared.hop_busy.swap(true, Ordering::SeqCst) {
+        return;
+    }
+
+    if let Some(agent) = shared.agent.lock().ok().and_then(|g| g.clone()) {
+        if let Err(e) = agent.hop().await {
+            tracing::warn!(error = %e, "hop failed");
+        }
+        agent.persist().await;
+        let _ = app.emit("state", snapshot_of(&shared).await);
+    }
+
+    shared.hop_busy.store(false, Ordering::SeqCst);
+}
+
+fn notify(app: &AppHandle, title: &str, body: &str) {
+    if let Err(e) = app
+        .notification()
+        .builder()
+        .title(title)
+        .body(body)
+        .show()
+    {
+        tracing::debug!(error = %e, "desktop notification failed");
+    }
+}
+
 pub fn run() {
     tracing_subscriber::fmt()
         .with_env_filter(
@@ -299,6 +458,7 @@ pub fn run() {
         agent: Mutex::new(None),
         settings: Mutex::new(Settings::default()),
         start_error: Mutex::new(None),
+        hop_busy: AtomicBool::new(false),
     });
 
     tauri::Builder::default()
@@ -309,6 +469,19 @@ pub fn run() {
             MacosLauncher::LaunchAgent,
             Some(vec!["--hidden"]),
         ))
+        .plugin(tauri_plugin_notification::init())
+        .plugin(
+            tauri_plugin_global_shortcut::Builder::new()
+                .with_handler(|app, _shortcut, event| {
+                    if event.state() == ShortcutState::Pressed {
+                        let app = app.clone();
+                        tauri::async_runtime::spawn(async move {
+                            trigger_hop(&app).await;
+                        });
+                    }
+                })
+                .build(),
+        )
         .manage(shared.clone())
         .invoke_handler(tauri::generate_handler![
             get_snapshot,
@@ -319,6 +492,9 @@ pub fn run() {
             wire_opencode,
             unwire_opencode,
             resume_last,
+            recent_sessions,
+            resume_session,
+            diagnostics,
             tail_log,
             platform_info,
             open_data_dir,
@@ -337,20 +513,13 @@ pub fn run() {
                     let shared = app.state::<Arc<Shared>>().inner().clone();
                     tauri::async_runtime::spawn(async move {
                         match id.as_str() {
-                            "hop" => {
-                                if let Some(agent) =
-                                    shared.agent.lock().ok().and_then(|g| g.clone())
-                                {
-                                    let _ = agent.hop().await;
-                                    agent.persist().await;
-                                    let _ = app.emit("state", snapshot_of(&shared).await);
-                                }
-                            }
+                            "hop" => trigger_hop(&app).await,
                             "resume" => {
                                 if let Some(agent) =
                                     shared.agent.lock().ok().and_then(|g| g.clone())
                                 {
                                     let _ = agent.resume_last(None).await;
+                                    let _ = app.emit("state", snapshot_of(&shared).await);
                                 }
                             }
                             _ => {
@@ -427,6 +596,16 @@ pub fn run() {
             build_menu(&handle)?;
             build_tray(&handle, &shared)?;
             build_window(&handle, &shared)?;
+
+            // Best-effort: another app may already own this combination, and a
+            // convenience shortcut must never stop Hoppr from starting.
+            if let Err(e) = handle
+                .global_shortcut()
+                .register("CommandOrControl+Shift+H")
+            {
+                tracing::warn!(error = %e, "could not register global hop hotkey");
+            }
+
             start_broadcast(handle.clone(), shared.clone());
 
             let hidden = std::env::args().any(|a| a == "--hidden");
@@ -470,7 +649,7 @@ fn build_menu(app: &AppHandle) -> tauri::Result<()> {
         "Connection",
         true,
         &[
-            &MenuItem::with_id(app, "hop", "Hop Now", true, Some("CmdOrCtrl+Shift+H"))?,
+            &MenuItem::with_id(app, "hop", "Hop Now", true, None::<&str>)?,
             &MenuItem::with_id(
                 app,
                 "resume",
@@ -522,13 +701,12 @@ fn build_tray(app: &AppHandle, shared: &Arc<Shared>) -> tauri::Result<()> {
                     let app = app.clone();
                     let shared = app.state::<Arc<Shared>>().inner().clone();
                     tauri::async_runtime::spawn(async move {
-                        if let Some(agent) = shared.agent.lock().ok().and_then(|g| g.clone()) {
-                            if id == "hop" {
-                                let _ = agent.hop().await;
-                                agent.persist().await;
-                            } else {
-                                let _ = agent.resume_last(None).await;
-                            }
+                        if id == "hop" {
+                            trigger_hop(&app).await;
+                        } else if let Some(agent) =
+                            shared.agent.lock().ok().and_then(|g| g.clone())
+                        {
+                            let _ = agent.resume_last(None).await;
                             let _ = app.emit("state", snapshot_of(&shared).await);
                         }
                     });
@@ -654,11 +832,113 @@ fn start_broadcast(app: AppHandle, shared: Arc<Shared>) {
     tauri::async_runtime::spawn(async move {
         let mut last = Tone::Grey;
         let mut last_tip: Option<String> = None;
+        // Transition trackers for notifications. `None` means "first look":
+        // startup must not fire a burst for state that was already true.
+        let mut last_incidents: Option<u64> = None;
+        let mut last_hop_at: Option<u64> = None;
+        let mut last_error_at: Option<u64> = None;
+        let mut last_wired: Option<bool> = None;
+        let mut last_warp: Option<bool> = None;
+        let mut last_running: Option<bool> = None;
         loop {
             tokio::time::sleep(Duration::from_secs(1)).await;
 
             let snap = snapshot_of(&shared).await;
             let _ = app.emit("state", &snap);
+
+            if let Some(prev) = last_incidents {
+                if snap.incidents > prev {
+                    notify(
+                        &app,
+                        "Free limit detected",
+                        if snap.auto_hop {
+                            "OpenCode hit its free limit. Hoppr is rotating the egress."
+                        } else {
+                            "OpenCode hit its free limit. Auto hop is off — press Hop now."
+                        },
+                    );
+                }
+            }
+            last_incidents = Some(snap.incidents);
+
+            if let Some(prev) = last_hop_at {
+                if snap.last_hop_at != prev {
+                    if let Some(h) = snap.history.last() {
+                        if h.moved {
+                            let ip = snap
+                                .egress
+                                .as_ref()
+                                .map(|e| e.ip.as_str())
+                                .unwrap_or("new address");
+                            notify(
+                                &app,
+                                "Egress moved",
+                                &format!("{ip} · {:.1} s", h.ms as f64 / 1000.0),
+                            );
+                        } else {
+                            notify(
+                                &app,
+                                "Hop did not move",
+                                "WARP handed back the same /64. Open Hoppr and try again.",
+                            );
+                        }
+                    }
+                }
+            }
+            last_hop_at = Some(snap.last_hop_at);
+
+            let latest_error = snap
+                .events
+                .iter()
+                .rev()
+                .find(|e| e.kind == hoppr_core::state::EventKind::Error)
+                .map(|e| e.at);
+            if let (Some(prev), Some(at)) = (last_error_at, latest_error) {
+                if at > prev {
+                    let body = snap
+                        .events
+                        .iter()
+                        .rev()
+                        .find(|e| e.kind == hoppr_core::state::EventKind::Error)
+                        .and_then(|e| e.message.clone())
+                        .unwrap_or_else(|| "Open Hoppr for the details.".into());
+                    notify(&app, "Hoppr error", &body);
+                }
+            }
+            last_error_at = latest_error;
+
+            if let Some(prev) = last_wired {
+                if prev && !snap.wired {
+                    notify(
+                        &app,
+                        "OpenCode is not wired",
+                        "Its traffic is no longer going through Hoppr. Press Wire in Hoppr.",
+                    );
+                }
+            }
+            last_wired = Some(snap.wired);
+
+            if let Some(prev) = last_warp {
+                if prev && !snap.warp_connected {
+                    notify(
+                        &app,
+                        "WARP disconnected",
+                        "Egress is no longer tunnelled. Open Hoppr to check WARP.",
+                    );
+                }
+            }
+            last_warp = Some(snap.warp_connected);
+
+            if let Some(prev) = last_running {
+                if prev && !snap.running {
+                    notify(
+                        &app,
+                        "Hoppr stopped",
+                        "The local proxy is no longer running. Restart Hoppr.",
+                    );
+                }
+            }
+            last_running = Some(snap.running);
 
             let tone = if !snap.running {
                 Tone::Grey
