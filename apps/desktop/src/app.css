@@ -183,8 +183,13 @@ html, body {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-  direction: rtl;
+  /* Left-to-right, always. The old rule used `direction: rtl` to ellipsis long
+     paths at the front, but it reorders the runs: /Users/me/.config/x.json came
+     out as Users/me/.config/x.json/ — the leading slash moved to the end. A path
+     that reads wrong is worse than a path that is truncated. */
+  direction: ltr;
   text-align: left;
+  unicode-bidi: plaintext;
 }
 .field { display: flex; flex-direction: column; gap: var(--s1); }
 .field + .field { margin-top: var(--s3); }

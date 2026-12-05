@@ -79,7 +79,10 @@ export type HopReport = {
   message: string;
 };
 
-export type CheckState = "Pass" | "Fail" | "Skip";
+// Rust serialises CheckState with #[serde(rename_all = "lowercase")], so the
+// wire values are lower case. These used to be "Pass" | "Fail" | "Skip", which
+// made every comparison in the view miss and the doctor render all dashes.
+export type CheckState = "pass" | "fail" | "skip";
 
 export type Check = {
   name: string;

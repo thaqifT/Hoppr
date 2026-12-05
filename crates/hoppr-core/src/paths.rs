@@ -243,24 +243,56 @@ pub fn find_opencode() -> Option<PathBuf> {
             return Some(p);
         }
     }
-    find_in_path(&["opencode"]).or_else(|| {
-        let mut c = vec![
-            home().join(".opencode/bin/opencode"),
-            home().join(".local/bin/opencode"),
-            home().join(".npm-global/bin/opencode"),
-        ];
-        #[cfg(windows)]
-        {
-            if let Some(a) = std::env::var_os("APPDATA") {
-                c.push(PathBuf::from(&a).join("npm/opencode.cmd"));
-                c.push(PathBuf::from(&a).join("npm/opencode"));
-            }
-            if let Some(l) = std::env::var_os("LOCALAPPDATA") {
-                c.push(PathBuf::from(&l).join("opencode/bin/opencode.cmd"));
-            }
-        }
-        c.into_iter().find(|p| p.is_file())
-    })
+    find_in_path(&["opencode"]).or_else(|| opencode_candidates().into_iter().find(|p| p.is_file()))
+}
+
+/// Where the OpenCode binary actually lives when PATH does not say.
+///
+/// A GUI app launched from Finder or Explorer inherits a minimal PATH — on
+/// macOS just `/usr/bin:/bin:/usr/sbin:/sbin` — so `which opencode` inside the
+/// bundle finds nothing even when the CLI is installed and running. These are
+/// the install locations each platform's installer and package managers use.
+///
+/// No `cfg` gates here on purpose: the environment variables that gate the
+/// Windows entries are absent elsewhere, so one list works everywhere and
+/// nothing goes unused on a platform that skips half of it.
+pub fn opencode_candidates() -> Vec<PathBuf> {
+    let h = home();
+    let mut v = vec![
+        // The official installer.
+        h.join(".opencode").join("bin").join("opencode"),
+        // npm / pnpm / bun globals, per-platform roots.
+        h.join(".npm-global").join("bin").join("opencode"),
+        h.join(".bun").join("bin").join("opencode"),
+        h.join(".local").join("bin").join("opencode"),
+        h.join(".local").join("share").join("pnpm").join("opencode"),
+        // Homebrew on Apple silicon and Intel, then the usual system prefixes.
+        PathBuf::from("/opt/homebrew/bin/opencode"),
+        PathBuf::from("/usr/local/bin/opencode"),
+        PathBuf::from("/usr/bin/opencode"),
+    ];
+
+    // Windows npm shims. APPDATA and LOCALAPPDATA do not exist on macOS or
+    // Linux, so these never fire there.
+    if let Some(a) = std::env::var_os("APPDATA") {
+        v.push(PathBuf::from(&a).join("npm").join("opencode.cmd"));
+        v.push(PathBuf::from(&a).join("npm").join("opencode"));
+    }
+    if let Some(l) = std::env::var_os("LOCALAPPDATA") {
+        v.push(
+            PathBuf::from(&l)
+                .join("opencode")
+                .join("bin")
+                .join("opencode.cmd"),
+        );
+        v.push(
+            PathBuf::from(&l)
+                .join("openhop")
+                .join("bin")
+                .join("opencode.cmd"),
+        );
+    }
+    v
 }
 
 // ---------------------------------------------------------------------------

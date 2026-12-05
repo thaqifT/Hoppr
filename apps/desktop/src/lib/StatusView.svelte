@@ -125,7 +125,7 @@
     message = "";
     try {
       checks = await api.doctor();
-      const bad = checks.filter((c) => c.state === "Fail").length;
+      const bad = checks.filter((c) => c.state === "fail").length;
       message = bad ? `${bad} check${bad > 1 ? "s" : ""} failed.` : "All checks passed.";
       messageKind = bad ? "bad" : "ok";
     } catch (e) {
@@ -238,7 +238,7 @@
   <div class="card" style="margin-top:var(--s4)">
     <header>
       <span class="title"><span class="idx">03</span> Doctor</span>
-      <span class="micro">{checks.filter((c) => c.state === "Pass").length} of {checks.length} passing</span>
+      <span class="micro">{checks.filter((c) => c.state === "pass").length} of {checks.length} passing</span>
     </header>
     <div class="pad" style="padding-top:4px">
       <div class="checks">
@@ -246,7 +246,7 @@
           <div class="check">
             <span class="mk {c.state.toLowerCase()}">
               <Icon
-                name={c.state === "Pass" ? "check" : c.state === "Fail" ? "cross" : "dash"}
+                name={c.state === "pass" ? "check" : c.state === "fail" ? "cross" : "dash"}
                 size={11}
               />
             </span>
