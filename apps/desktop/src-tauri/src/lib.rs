@@ -236,6 +236,14 @@ async fn diagnostics(shared: SharedState<'_>) -> Result<String, String> {
     let checks = doctor::run(&settings).await;
     let log = tail_log(200).await.unwrap_or_default();
 
+    // warp-cli --version prints a second "Build date" line. Diagnostics is a
+    // line-oriented report, so keep the first non-empty line only.
+    let warp_version = snap
+        .warp_version
+        .as_deref()
+        .and_then(|v| v.lines().map(str::trim).find(|l| !l.is_empty()))
+        .unwrap_or("unknown");
+
     let mut out = String::new();
     let _ = writeln!(out, "Hoppr diagnostics");
     let _ = writeln!(out, "================");
@@ -251,7 +259,7 @@ async fn diagnostics(shared: SharedState<'_>) -> Result<String, String> {
         } else {
             "not connected"
         },
-        snap.warp_version.as_deref().unwrap_or("unknown")
+        warp_version
     );
     let _ = writeln!(
         out,

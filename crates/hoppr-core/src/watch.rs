@@ -188,6 +188,14 @@ mod tests {
     }
 
     #[test]
+    fn classifies_the_real_opencode_quota_error() {
+        // Copied from opencode.log. The message wraps the web request error as
+        // an embedded cause, so the whole thing arrives as one physical line.
+        let line = r#"timestamp=2026-12-05T12:07:05.653Z level=ERROR run=b7dd2cc3 message="Failed to drain Session" cause="AI.Error: Free usage limit reached. Free models work in OpenCode (https://opencode.ai); subscribe to OpenCode Go to keep going: https://opencode.ai/go\n  [cause]: AI.Error.QuotaExceeded: Free usage limit reached." role=server sessionID=ses_dba763812ffe8s9ePEUFYOK3vp"#;
+        assert_eq!(classify(line.into()).signal, Signal::FreeLimit);
+    }
+
+    #[test]
     fn reads_only_new_bytes() {
         let dir = std::env::temp_dir().join("hoppr-tail-test");
         let _ = std::fs::create_dir_all(&dir);
