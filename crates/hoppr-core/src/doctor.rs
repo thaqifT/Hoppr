@@ -221,8 +221,11 @@ pub async fn run(settings: &Settings) -> Vec<Check> {
         Some(p) => out.push(Check::pass("opencode", p.display().to_string())),
         None => out.push(Check::fail(
             "opencode",
-            "not on PATH",
-            "install OpenCode, or set HOPPR_OPENCODE_BIN to the binary",
+            format!(
+                "not on PATH, not in {} known install locations, not in the login shell's PATH",
+                paths::opencode_candidates().len()
+            ),
+            "set HOPPR_OPENCODE_BIN to the binary and restart Hoppr",
         )),
     }
 
@@ -284,4 +287,48 @@ pub async fn run(settings: &Settings) -> Vec<Check> {
 
 pub fn all_passed(checks: &[Check]) -> bool {
     checks.iter().all(|c| c.state != CheckState::Fail)
+}
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // The desktop UI compares `check.state` against the strings "pass", "fail"
+    // and "skip". It used to compare against "Pass", "Fail" and "Skip", and
+    // every comparison missed: the doctor drew a dash on all twelve rows,
+    // counted zero passing, and told the user all checks had passed. Nothing
+    // caught it because the mismatch lived in the seam between Rust's serde
+    // output and a TypeScript union, and neither side tests the other.
+    //
+    // This pins the wire format from the Rust end, and it runs on every
+    // platform in CI, so the contract is proven on macOS without a Mac.
+    #[test]
+    fn check_state_serialises_lowercase() {
+        for (state, want) in [
+            (CheckState::Pass, "pass"),
+            (CheckState::Fail, "fail"),
+            (CheckState::Skip, "skip"),
+        ] {
+            let json = serde_json::to_string(&Check {
+                name: "probe".into(),
+                state,
+                detail: String::new(),
+                remedy: None,
+            })
+            .expect("Check is a plain struct of owned values");
+            assert!(
+                json.contains(&format!("\"state\":\"{want}\"")),
+                "wire format drifted: {json}"
+            );
+        }
+    }
+
+    #[test]
+    fn all_passed_ignores_skipped_checks() {
+        let pass = Check::pass("a", "");
+        let skip = Check::skip("b", "not applicable");
+        assert!(all_passed(&[pass, skip]));
+
+        let fail = Check::fail("c", "broken", "fix it");
+        assert!(!all_passed(&[fail]));
+    }
 }

@@ -243,7 +243,90 @@ pub fn find_opencode() -> Option<PathBuf> {
             return Some(p);
         }
     }
-    find_in_path(&["opencode"]).or_else(|| opencode_candidates().into_iter().find(|p| p.is_file()))
+    find_in_path(&["opencode"])
+        .or_else(|| opencode_candidates().into_iter().find(|p| p.is_file()))
+        .or_else(|| login_shell_which("opencode"))
+}
+
+/// Ask the user's login shell where a command lives.
+///
+/// The candidate list below is a guess at where an installer puts things. This
+/// is the answer: the user's own `PATH`, read from `.zprofile` / `.zshrc` /
+/// `.bash_profile` by the shell that would have run `opencode` in a terminal.
+///
+/// Cost is the reason it is last and cached. A shell start-up can run plugin
+/// managers and take a second or two, and `find_opencode` is called on every
+/// status tick, so the answer is resolved at most once per process and the
+/// whole thing is abandoned after three seconds. A thread that overruns is
+/// leaked rather than waited on; it holds nothing but its own stack.
+#[cfg(unix)]
+fn login_shell_which(cmd: &str) -> Option<PathBuf> {
+    use std::sync::OnceLock;
+
+    static CACHE: OnceLock<Option<PathBuf>> = OnceLock::new();
+
+    CACHE
+        .get_or_init(|| {
+            use std::io::Read;
+            use std::process::{Command, Stdio};
+            use std::sync::mpsc;
+            use std::time::Duration;
+
+            let shell = std::env::var_os("SHELL").unwrap_or_else(|| "/bin/sh".into());
+            // `-l` reads the login files, `-i` reads .zshrc (where most people
+            // put PATH), `-c` runs one command. Without `-i` a zsh user's PATH
+            // is invisible, which is the whole problem being solved here.
+            let mut child = Command::new(shell)
+                .args(["-lic", &format!("command -v {cmd}")])
+                .stdin(Stdio::null())
+                .stdout(Stdio::piped())
+                .stderr(Stdio::null())
+                .spawn()
+                .ok()?;
+
+            let mut stdout = child.stdout.take()?;
+            let (tx, rx) = mpsc::channel();
+            std::thread::spawn(move || {
+                let mut buf = String::new();
+                let _ = stdout.read_to_string(&mut buf);
+                let _ = tx.send(buf);
+            });
+
+            let Ok(raw) = rx.recv_timeout(Duration::from_secs(3)) else {
+                let _ = child.kill();
+                return None;
+            };
+            let _ = child.wait();
+
+            // A chatty rc file can print banners. Take the first line that is
+            // an absolute path and actually exists.
+            raw.lines()
+                .map(str::trim)
+                .filter(|l| l.starts_with('/'))
+                .map(PathBuf::from)
+                .find(|p| p.is_file())
+        })
+        .clone()
+}
+
+#[cfg(not(unix))]
+fn login_shell_which(_cmd: &str) -> Option<PathBuf> {
+    None
+}
+
+/// Expand `<root>/*/bin/<leaf>` without pulling in a glob crate. Used for
+/// version-managed runtimes, where the directory name is the version.
+fn expand_one_level(root: &Path, leaf: &str) -> Vec<PathBuf> {
+    let Ok(entries) = std::fs::read_dir(root) else {
+        return Vec::new();
+    };
+    let mut out: Vec<PathBuf> = entries
+        .flatten()
+        .map(|e| e.path().join("bin").join(leaf))
+        .filter(|p| p.is_file())
+        .collect();
+    out.sort();
+    out
 }
 
 /// Where the OpenCode binary actually lives when PATH does not say.
@@ -266,11 +349,49 @@ pub fn opencode_candidates() -> Vec<PathBuf> {
         h.join(".bun").join("bin").join("opencode"),
         h.join(".local").join("bin").join("opencode"),
         h.join(".local").join("share").join("pnpm").join("opencode"),
+        // macOS pnpm, Volta, asdf, mise.
+        h.join("Library").join("pnpm").join("opencode"),
+        h.join(".volta").join("bin").join("opencode"),
+        h.join(".asdf").join("shims").join("opencode"),
+        h.join(".local")
+            .join("share")
+            .join("mise")
+            .join("shims")
+            .join("opencode"),
+        // OpenHop downloads its own copy of the CLI. A machine that has only
+        // ever run OpenHop has opencode here and nowhere else.
+        h.join(".openhop").join("bin").join("opencode"),
+        h.join("Library")
+            .join("Application Support")
+            .join("openhop")
+            .join("bin")
+            .join("opencode"),
+        h.join(".local")
+            .join("share")
+            .join("openhop")
+            .join("bin")
+            .join("opencode"),
+        // The desktop app, if it ships the binary inside the bundle.
+        PathBuf::from("/Applications/OpenCode.app/Contents/MacOS/opencode"),
+        PathBuf::from("/Applications/OpenCode.app/Contents/Resources/opencode"),
         // Homebrew on Apple silicon and Intel, then the usual system prefixes.
         PathBuf::from("/opt/homebrew/bin/opencode"),
         PathBuf::from("/usr/local/bin/opencode"),
         PathBuf::from("/usr/bin/opencode"),
     ];
+
+    // Version-managed Node runtimes keep the binary under the version.
+    v.extend(expand_one_level(
+        &h.join(".nvm").join("versions").join("node"),
+        "opencode",
+    ));
+    v.extend(expand_one_level(
+        &h.join(".local")
+            .join("share")
+            .join("fnm")
+            .join("node-versions"),
+        "opencode",
+    ));
 
     // Windows npm shims. APPDATA and LOCALAPPDATA do not exist on macOS or
     // Linux, so these never fire there.
