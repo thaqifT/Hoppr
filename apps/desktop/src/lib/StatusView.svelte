@@ -19,6 +19,12 @@
   // effect that writes it, and Svelte 5 tears the tree down on that cycle.
   let prevIp: string | null = null;
 
+  // Card numbers follow reading order, not build order. The doctor card only
+  // exists once a run has produced checks, and it sits above the pair below it,
+  // so those two and the usage card shift down by one when it appears.
+  const num = (n: number) => String(n).padStart(2, "0");
+  let base = $derived(checks ? 2 : 1);
+
   const ip = $derived(snap.egress?.ip ?? (snap.warp_connected ? "reading…" : "no address"));
   const tunnelled = $derived(!!snap.egress?.warp);
   const colo = $derived(snap.egress?.colo ?? "—");
@@ -237,7 +243,7 @@
 {#if checks}
   <div class="card" style="margin-top:var(--s4)">
     <header>
-      <span class="title"><span class="idx">03</span> Doctor</span>
+      <span class="title"><span class="idx">01</span> Doctor</span>
       <span class="micro">{checks.filter((c) => c.state === "pass").length} of {checks.length} passing</span>
     </header>
     <div class="pad" style="padding-top:4px">
@@ -263,7 +269,7 @@
 <div class="grid2" style="margin-top:var(--s4)">
   <div class="card">
     <header>
-      <span class="title"><span class="idx">01</span> OpenCode wiring</span>
+      <span class="title"><span class="idx">{num(base)}</span> OpenCode wiring</span>
       <span class="chip" class:on={snap.wired} class:off={!snap.wired}>
         <span class="dot"></span>{snap.wired ? "Wired" : "Not wired"}
       </span>
@@ -291,7 +297,7 @@
 
   <div class="card">
     <header>
-      <span class="title"><span class="idx">02</span> Rotation counters</span>
+      <span class="title"><span class="idx">{num(base + 1)}</span> Rotation counters</span>
       <span class="micro">Last hop {lastHopLabel}</span>
     </header>
     <div class="pad">
@@ -349,7 +355,7 @@
 {#if snap.usage}
   <div class="card" style="margin-top:var(--s4)">
     <header>
-      <span class="title"><span class="idx">04</span> Token usage</span>
+      <span class="title"><span class="idx">{num(base + 2)}</span> Token usage</span>
       <span class="micro">
         Reasoning {human(snap.usage.reasoning)} &nbsp;·&nbsp; Est. cost ${snap.usage.cost.toFixed(2)}
       </span>
