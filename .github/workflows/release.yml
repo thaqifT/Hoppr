@@ -74,6 +74,10 @@ jobs:
 
   windows:
     name: Windows x64
+    # A tag ending in `-mac` builds the DMG only. Iterating on the Mac build
+    # otherwise pays for a full Windows compile and installer on every tag, and
+    # nothing on the Windows side changes between those tags.
+    if: ${{ !endsWith(github.ref_name, '-mac') }}
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
@@ -118,6 +122,8 @@ jobs:
   publish:
     name: Publish
     needs: [macos, windows]
+    # A skipped Windows job must not block the release, but a failed one must.
+    if: ${{ !cancelled() && needs.macos.result == 'success' && (needs.windows.result == 'success' || needs.windows.result == 'skipped') }}
     runs-on: ubuntu-22.04
     steps:
       - uses: actions/download-artifact@v4
@@ -139,9 +145,9 @@ jobs:
           # pre-release, so GitHub does not hand it to anyone as "latest".
           prerelease: ${{ contains(github.ref_name, '-') }}
           body: |
-            > **Beta.** First build aimed at macOS. Expect rough edges; the Windows
-            > build is the one that has had the most hours on it. Report anything that
-            > breaks in the repo's issues.
+            > **Beta.** Expect rough edges. Report anything that breaks in the repo's
+            > issues, with the console output from
+            > `/Applications/Hoppr.app/Contents/MacOS/Hoppr` if the app misbehaves.
 
             Hoppr moves OpenCode's egress through Cloudflare WARP, clears the client-side
             free-limit lock, and sends `continue`. It talks to `warp-cli` and `opencode`
@@ -150,9 +156,9 @@ jobs:
             ## macOS
 
             1. Download `Hoppr_*_universal.dmg`, open it, drag **Hoppr** to Applications.
-            2. The build is unsigned, so macOS will refuse the first launch. Fix it one of two ways:
-               - Right-click **Hoppr** in Applications → **Open** → **Open** again, or
-               - `xattr -dr com.apple.quarantine /Applications/Hoppr.app`
+            2. The build is ad-hoc signed, not notarised, so the first launch is refused.
+               Clear the quarantine flag once:
+               `xattr -dr com.apple.quarantine /Applications/Hoppr.app`
             3. Hoppr needs **Cloudflare WARP** installed and signed in. It drives `warp-cli`;
                it does not bundle or replace it.
 
@@ -164,9 +170,10 @@ jobs:
             ## Both
 
             - Requires [OpenCode](https://opencode.ai) installed.
-            - First run: press **Hop now** once, then **Wire** to point OpenCode at Hoppr.
+            - First run: press **Doctor** to confirm every row is green, then **Wire** in
+              Settings to point OpenCode at Hoppr, then **Hop now**.
             - `SHA256SUMS-*.txt` is attached so you can verify what you downloaded.
 
-            Unsigned builds carry no Apple Developer ID. Nothing is sent anywhere: no
-            telemetry, no update pings, no accounts. See `docs/AUDIT.md` in the repo for
-            exactly what was removed from the upstream project and why.
+            Nothing is sent anywhere: no telemetry, no update pings, no accounts. See
+            `docs/AUDIT.md` in the repo for exactly what was removed from the upstream
+            project and why.
