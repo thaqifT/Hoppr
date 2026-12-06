@@ -336,7 +336,7 @@ pub fn opencode_cli_candidates() -> Vec<PathBuf> {
         bundled.push(PathBuf::from(format!(
             "/Applications/OpenCode.app/Contents/MacOS/{LEAF}"
         )));
-        bundled.push(h.join(format!(
+        bundled.push(home().join(format!(
             "Applications/OpenCode.app/Contents/Resources/{LEAF}"
         )));
     }

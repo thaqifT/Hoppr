@@ -360,9 +360,7 @@ mod tests {
     #[test]
     fn detects_the_live_wording() {
         // "Free usage limit reached" does not contain "free limit".
-        assert!(!LIMIT_LINE
-            .to_ascii_lowercase()
-            .contains("free limit"));
+        assert!(!LIMIT_LINE.to_ascii_lowercase().contains("free limit"));
         let l = classify(LIMIT_LINE.to_string());
         assert_eq!(l.signal, Signal::FreeLimit);
 
@@ -400,7 +398,10 @@ mod tests {
         let at = parse_timestamp_ms(LIMIT_LINE).unwrap();
 
         let fresh = find_stuck(&path, 64 * 1024, at + 60_000);
-        assert_eq!(fresh.map(|s| s.session).as_deref(), Some("ses_dbeac9723ffeDNCOkpJPYWaq5U"));
+        assert_eq!(
+            fresh.map(|s| s.session).as_deref(),
+            Some("ses_dbeac9723ffeDNCOkpJPYWaq5U")
+        );
 
         // Three hours later the same line is history, not a wall.
         assert!(find_stuck(&path, 64 * 1024, at + 3 * 3_600_000).is_none());

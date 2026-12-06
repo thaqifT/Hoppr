@@ -190,12 +190,18 @@ mod tests {
 
     #[test]
     fn event_kinds_use_the_wire_names_the_ui_reads() {
-        assert_eq!(serde_json::to_string(&EventKind::Limit).unwrap(), "\"limit\"");
+        assert_eq!(
+            serde_json::to_string(&EventKind::Limit).unwrap(),
+            "\"limit\""
+        );
         assert_eq!(serde_json::to_string(&EventKind::Hop).unwrap(), "\"hop\"");
         assert_eq!(
             serde_json::to_string(&EventKind::Continue).unwrap(),
             "\"continue\""
         );
-        assert_eq!(serde_json::to_string(&EventKind::Error).unwrap(), "\"error\"");
+        assert_eq!(
+            serde_json::to_string(&EventKind::Error).unwrap(),
+            "\"error\""
+        );
     }
 }

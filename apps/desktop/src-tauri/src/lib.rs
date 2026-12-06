@@ -268,7 +268,12 @@ async fn diagnostics(shared: SharedState<'_>) -> Result<String, String> {
     let _ = writeln!(out, "Hoppr diagnostics");
     let _ = writeln!(out, "================");
     let _ = writeln!(out, "version: {}", snap.version);
-    let _ = writeln!(out, "platform: {} {}", snap.platform, std::env::consts::ARCH);
+    let _ = writeln!(
+        out,
+        "platform: {} {}",
+        snap.platform,
+        std::env::consts::ARCH
+    );
     let _ = writeln!(out, "generated: {} (unix ms)", hoppr_core::state::now_ms());
     let _ = writeln!(out, "running: {}", snap.running);
     let _ = writeln!(
@@ -313,7 +318,11 @@ async fn diagnostics(shared: SharedState<'_>) -> Result<String, String> {
     let _ = writeln!(out, "log: {}", snap.log_path);
     let _ = writeln!(out, "data dir: {}", snap.data_dir);
     let _ = writeln!(out, "hops: {} · limits seen: {}", snap.hops, snap.incidents);
-    let _ = writeln!(out, "last error: {}", snap.last_error.as_deref().unwrap_or("none"));
+    let _ = writeln!(
+        out,
+        "last error: {}",
+        snap.last_error.as_deref().unwrap_or("none")
+    );
 
     let _ = writeln!(out, "\nsettings:");
     let _ = writeln!(
@@ -324,11 +333,7 @@ async fn diagnostics(shared: SharedState<'_>) -> Result<String, String> {
 
     let _ = writeln!(out, "\ndoctor:");
     for c in &checks {
-        let _ = writeln!(
-            out,
-            "[{:?}] {} — {}",
-            c.state, c.name, c.detail
-        );
+        let _ = writeln!(out, "[{:?}] {} — {}", c.state, c.name, c.detail);
         if let Some(r) = &c.remedy {
             let _ = writeln!(out, "        → {r}");
         }
@@ -465,13 +470,7 @@ async fn trigger_hop(app: &AppHandle) {
 }
 
 fn notify(app: &AppHandle, title: &str, body: &str) {
-    if let Err(e) = app
-        .notification()
-        .builder()
-        .title(title)
-        .body(body)
-        .show()
-    {
+    if let Err(e) = app.notification().builder().title(title).body(body).show() {
         tracing::debug!(error = %e, "desktop notification failed");
     }
 }
@@ -733,8 +732,7 @@ fn build_tray(app: &AppHandle, shared: &Arc<Shared>) -> tauri::Result<()> {
                     tauri::async_runtime::spawn(async move {
                         if id == "hop" {
                             trigger_hop(&app).await;
-                        } else if let Some(agent) =
-                            shared.agent.lock().ok().and_then(|g| g.clone())
+                        } else if let Some(agent) = shared.agent.lock().ok().and_then(|g| g.clone())
                         {
                             let _ = agent.resume_last(None).await;
                             let _ = app.emit("state", snapshot_of(&shared).await);

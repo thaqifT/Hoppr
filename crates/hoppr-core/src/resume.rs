@@ -104,7 +104,12 @@ pub async fn continue_session(
 ///
 /// The session id is sanitised to `[A-Za-z0-9_-]` before it reaches a path:
 /// it comes from a log file, and a log line is outside input.
-fn write_run_log(session_id: &str, stdout: &str, stderr: &str, code: Option<i32>) -> Option<String> {
+fn write_run_log(
+    session_id: &str,
+    stdout: &str,
+    stderr: &str,
+    code: Option<i32>,
+) -> Option<String> {
     let safe: String = session_id
         .chars()
         .map(|c| {

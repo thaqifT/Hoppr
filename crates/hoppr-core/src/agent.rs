@@ -798,7 +798,9 @@ impl Agent {
                             // Say so: this is the failure that used to look
                             // like "auto hop does nothing".
                             None => {
-                                tracing::warn!("hop done but no session id was seen - nothing to resume")
+                                tracing::warn!(
+                                    "hop done but no session id was seen - nothing to resume"
+                                )
                             }
                         }
                     }
