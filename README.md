@@ -64,14 +64,14 @@ That is the whole trick, and it has a ceiling. If a limit is attached to your **
 |---|---|
 | **Cloudflare WARP** | Free client, signed in, any free account. [1.1.1.1](https://1.1.1.1/) |
 | **OpenCode** | 1.x, CLI or Desktop |
-| **macOS** | 11 Big Sur or newer, Apple silicon or Intel |
+| **macOS** | 11 Big Sur or newer, Apple silicon (arm64) |
 | **Windows** | 10 or 11, x64 |
 
 WARP must have run at least once so it is registered. Hoppr puts it into local-proxy mode itself.
 
 ### macOS
 
-Download `Hoppr_0.1.0_universal.dmg` from [Releases](https://github.com/thaqifT/Hoppr/releases/tag/v0.1.0), open it, drag **Hoppr** to Applications.
+Download `Hoppr_*_aarch64.dmg` from [Releases](https://github.com/thaqifT/Hoppr/releases), open it, drag **Hoppr** to Applications. The build is arm64 only; Intel Macs are not supported.
 
 The build is ad-hoc signed, not notarised — there is no paid Apple Developer ID behind it — so Gatekeeper refuses the first launch. Either:
 

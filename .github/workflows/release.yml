@@ -13,7 +13,7 @@ env:
 
 jobs:
   macos:
-    name: macOS universal
+    name: macOS arm64
     runs-on: macos-latest
     env:
       APPLE_ID: ${{ secrets.APPLE_ID }}
@@ -22,9 +22,13 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
+      # Apple silicon only. A universal build compiles every crate twice - once
+      # for arm64, once cross-compiled for Intel - and links the pair with
+      # `lipo`. Nobody on this project runs an Intel Mac, and the second compile
+      # was roughly doubling the wall time for a binary no one would install.
       - uses: dtolnay/rust-toolchain@stable
         with:
-          targets: aarch64-apple-darwin,x86_64-apple-darwin
+          targets: aarch64-apple-darwin
 
       - uses: Swatinem/rust-cache@v2
 
@@ -38,12 +42,16 @@ jobs:
         working-directory: apps/desktop
         run: npm ci
 
-      - name: Install tauri-cli
-        run: cargo install tauri-cli --version "^2" --locked
+      # Prebuilt binary. `cargo install tauri-cli --locked` compiles the whole
+      # Tauri toolchain from source and costs six to eight minutes per run;
+      # this downloads the release artefact instead.
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: tauri-cli@2
 
-      - name: Build universal
+      - name: Build
         working-directory: apps/desktop
-        run: cargo tauri build --target universal-apple-darwin
+        run: cargo tauri build --target aarch64-apple-darwin
 
       - name: Sign and notarise
         if: env.APPLE_ID != ''
@@ -52,7 +60,7 @@ jobs:
       - name: Locate bundle
         run: |
           set -eu
-          BUNDLE="$PWD/target/universal-apple-darwin/release/bundle"
+          BUNDLE="$PWD/target/aarch64-apple-darwin/release/bundle"
           test -d "$BUNDLE" || { echo "no bundle at $BUNDLE"; find target -name '*.dmg' -o -name '*.app' | head -50; exit 1; }
           ls -la "$BUNDLE/dmg" || true
           echo "BUNDLE=$BUNDLE" >> "$GITHUB_ENV"
@@ -66,11 +74,11 @@ jobs:
 
       - uses: actions/upload-artifact@v4
         with:
-          name: hoppr-macos-universal
+          name: hoppr-macos-arm64
           if-no-files-found: error
           path: |
-            target/universal-apple-darwin/release/bundle/dmg/*.dmg
-            target/universal-apple-darwin/release/bundle/SHA256SUMS-macos.txt
+            target/aarch64-apple-darwin/release/bundle/dmg/*.dmg
+            target/aarch64-apple-darwin/release/bundle/SHA256SUMS-macos.txt
 
   windows:
     name: Windows x64
@@ -96,8 +104,9 @@ jobs:
         working-directory: apps/desktop
         run: npm ci
 
-      - name: Install tauri-cli
-        run: cargo install tauri-cli --version "^2" --locked
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: tauri-cli@2
 
       - name: Build
         working-directory: apps/desktop
@@ -155,7 +164,9 @@ jobs:
 
             ## macOS
 
-            1. Download `Hoppr_*_universal.dmg`, open it, drag **Hoppr** to Applications.
+            **Apple silicon only.** Intel Macs are not supported by this build.
+
+            1. Download the `.dmg`, open it, drag **Hoppr** to Applications.
             2. The build is ad-hoc signed, not notarised, so the first launch is refused.
                Clear the quarantine flag once:
                `xattr -dr com.apple.quarantine /Applications/Hoppr.app`
@@ -170,9 +181,8 @@ jobs:
             ## Both
 
             - Requires [OpenCode](https://opencode.ai) installed.
-            - First run: press **Doctor** to confirm every row is green. Hoppr wires
-              OpenCode automatically on launch; if it was already open, its background
-              service is restarted for you. Then press **Hop now**.
+            - First run: press **Doctor** to confirm every row is green, then **Wire** in
+              Settings to point OpenCode at Hoppr, then **Hop now**.
             - `SHA256SUMS-*.txt` is attached so you can verify what you downloaded.
 
             Nothing is sent anywhere: no telemetry, no update pings, no accounts. See
