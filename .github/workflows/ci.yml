@@ -57,7 +57,16 @@ jobs:
         run: cargo fmt --all -- --check
 
       - name: clippy
-        run: cargo clippy --workspace --all-targets -- -D warnings
+        shell: bash
+        run: |
+          set -o pipefail
+          # `--message-format=short` turns every diagnostic into one
+          # `path:line:col: level: message` line. The sed rewrites those into
+          # GitHub workflow commands so a failure lands as an annotation on the
+          # diff instead of a log nobody can open without an account.
+          cargo clippy --workspace --all-targets --message-format=short -- -D warnings 2>&1 \
+            | tee clippy.log \
+            | sed -E 's#^([^ :]+):([0-9]+):([0-9]+): (error|warning)(\[[^]]+\])?: (.*)$#::\4 file=\1,line=\2,col=\3::\6#'
 
       - name: test
         run: cargo test --workspace
