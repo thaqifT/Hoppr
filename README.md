@@ -16,7 +16,7 @@
   <a href="CONTRIBUTING.md">Contributing</a>
 </p>
 
-**Hoppr** is a desktop app for macOS and Windows that moves OpenCode's egress through Cloudflare WARP, watches for the free-limit wall, and rotates the tunnel when it lands. New IPv6 `/64`, the client-side lock cleared, `continue` sent. It talks to `warp-cli` and `opencode` on loopback, and to nothing else.
+**Hoppr** is a desktop app for macOS and Windows that moves OpenCode's egress through Cloudflare WARP, watches for the free-limit wall, and rotates the tunnel when it lands. New IPv6 `/64`, then `continue` through it. It talks to `warp-cli` and `opencode` on loopback, and to nothing else.
 
 <p align="center">
   <img src="assets/ui-status.png" width="760" alt="Hoppr status view: the current WARP IPv6 address, hop controls, OpenCode wiring state, rotation counters and token usage">
@@ -28,11 +28,11 @@ Five steps, in this order. Nothing else runs.
 
 | | Step | Mechanism |
 |---|---|---|
-| **01** | Watch | Tails `opencode.log` by byte offset with truncation detection. Free-limit lines are classified, and the `ses_…` id is pulled out of them. |
-| **02** | Detect | A free-limit line is the trigger. Auto-hop is on by default, with a 20 s cooldown between rotations. |
+| **01** | Watch | Tails `opencode.log` by byte offset with truncation detection. The free-limit line is also the line that names the session, so both are read from it. |
+| **02** | Detect | A free-limit line is the trigger. Auto-hop is on by default, with a 75 s cooldown between rotations. Chats already stuck when Hoppr starts are picked up too. |
 | **03** | Rotate | `warp-cli tunnel rotate-keys`, endpoint reset, disconnect, reconnect — 45 s ceiling, then poll until WARP reports connected and egress answers. |
-| **04** | Verify | Re-probes the address and compares the `/64`. Same prefix means the hop failed, and it rotates again — up to three passes. "Connected" is never mistaken for "moved". |
-| **05** | Resume | A narrow `DELETE` on the limit rows in `drafts.sqlite`, then `opencode run --session <id> continue` with the proxy env set. The documented CLI path — no synthetic keystrokes. |
+| **04** | Verify | Re-probes the address and compares the `/64`. Same prefix means the hop failed, and it rotates again - up to six passes. A prefix already known to be out of quota is rotated off instead of accepted. "Connected" is never mistaken for "moved". |
+| **05** | Resume | `opencode run --session <id> continue` through the new address, using the CLI the desktop app itself stages. The documented CLI path - no synthetic keystrokes, and no database edits. |
 
 The hop itself, exactly as it runs:
 
@@ -136,7 +136,7 @@ The same core, no window. `status`, `doctor` and `hop` take `--json`.
 | `hoppr doctor` | Twelve checks, one line each, with a remedy on the line below any failure. |
 | `hoppr wire` | Point OpenCode at Hoppr through its own `service.json`. |
 | `hoppr unwire` | Restore `service.json` byte for byte. |
-| `hoppr resume` | Clear the limit rows and send `continue`, optionally for one session id. |
+| `hoppr resume` | Send `continue`, optionally for one session id. |
 
 ## Safety and limits
 

@@ -243,9 +243,130 @@ pub fn find_opencode() -> Option<PathBuf> {
             return Some(p);
         }
     }
-    find_in_path(&["opencode"])
-        .or_else(|| opencode_candidates().into_iter().find(|p| p.is_file()))
+
+    // The desktop app's own CLI first. `opencode run --session <id> continue`
+    // has to speak the same protocol version as the server the user is
+    // looking at, and this is the only binary guaranteed to.
+    if let Some(p) = opencode_cli_candidates().into_iter().next() {
+        return Some(p);
+    }
+
+    // A standalone install, which is what a headless box has.
+    if let Some(p) = find_in_path(&["opencode-cli"]) {
+        return Some(p);
+    }
+    if let Some(p) = find_in_path(&["opencode"]) {
+        return Some(p);
+    }
+
+    // Everything below is a guess at a path. The desktop app's GUI executable
+    // is not a CLI and never goes in this list - see `opencode_candidates`.
+    opencode_candidates()
+        .into_iter()
+        .find(|p| p.is_file())
         .or_else(|| login_shell_which("opencode"))
+}
+
+/// The CLI the OpenCode desktop app itself runs.
+///
+/// The app does not ship a binary called `opencode`. From its own bundle:
+///
+/// ```text
+/// process.platform === 'win32' ? 'opencode-cli.exe' : 'opencode-cli'
+/// ```
+///
+/// It keeps one copy inside the installed app and stages a second, versioned
+/// copy under the user data directory. That staged copy is the one that
+/// matches the running server, so it is listed first.
+///
+/// Newest version last in each group; the caller takes `.next()`, so the
+/// vectors are reversed before they are chained.
+pub fn opencode_cli_candidates() -> Vec<PathBuf> {
+    #[cfg(windows)]
+    const LEAF: &str = "opencode-cli.exe";
+    #[cfg(not(windows))]
+    const LEAF: &str = "opencode-cli";
+
+    let mut staged: Vec<PathBuf> = Vec::new();
+
+    #[cfg(target_os = "macos")]
+    {
+        staged.extend(expand_flat(
+            &home()
+                .join("Library")
+                .join("Application Support")
+                .join("ai.opencode.desktop")
+                .join("cli"),
+            LEAF,
+        ));
+    }
+    #[cfg(windows)]
+    {
+        if let Some(roaming) = std::env::var_os("APPDATA") {
+            staged.extend(expand_flat(
+                &PathBuf::from(roaming)
+                    .join("ai.opencode.desktop")
+                    .join("cli"),
+                LEAF,
+            ));
+        }
+    }
+    #[cfg(all(not(windows), not(target_os = "macos")))]
+    {
+        let root = match std::env::var_os("XDG_CONFIG_HOME") {
+            Some(x) => PathBuf::from(x),
+            None => home().join(".config"),
+        };
+        staged.extend(expand_flat(
+            &root.join("ai.opencode.desktop").join("cli"),
+            LEAF,
+        ));
+    }
+
+    // Newest staged build first.
+    staged.reverse();
+
+    let mut bundled: Vec<PathBuf> = Vec::new();
+
+    #[cfg(target_os = "macos")]
+    {
+        bundled.push(PathBuf::from(format!(
+            "/Applications/OpenCode.app/Contents/Resources/{LEAF}"
+        )));
+        bundled.push(PathBuf::from(format!(
+            "/Applications/OpenCode.app/Contents/MacOS/{LEAF}"
+        )));
+        bundled.push(h.join(format!(
+            "Applications/OpenCode.app/Contents/Resources/{LEAF}"
+        )));
+    }
+    #[cfg(windows)]
+    {
+        if let Some(lad) = std::env::var_os("LOCALAPPDATA") {
+            let base = PathBuf::from(lad);
+            bundled.push(
+                base.join("Programs")
+                    .join("ai.opencode.desktop")
+                    .join("resources")
+                    .join(LEAF),
+            );
+            bundled.push(base.join("opencode").join("resources").join(LEAF));
+        }
+        if let Some(pf) = std::env::var_os("ProgramFiles") {
+            bundled.push(
+                PathBuf::from(pf)
+                    .join("OpenCode")
+                    .join("resources")
+                    .join(LEAF),
+            );
+        }
+    }
+
+    staged
+        .into_iter()
+        .chain(bundled)
+        .filter(|p| p.is_file())
+        .collect()
 }
 
 /// Ask the user's login shell where a command lives.
@@ -329,6 +450,25 @@ fn expand_one_level(root: &Path, leaf: &str) -> Vec<PathBuf> {
     out
 }
 
+/// Expand `<root>/*/<leaf>` with no `bin` level. The desktop app stages its
+/// CLI as `cli/<version>-<arch>/opencode-cli`, so the version is the folder
+/// and the binary sits straight inside it.
+///
+/// Newest last after sorting, so callers that want the current build read the
+/// vector backwards.
+fn expand_flat(root: &Path, leaf: &str) -> Vec<PathBuf> {
+    let Ok(entries) = std::fs::read_dir(root) else {
+        return Vec::new();
+    };
+    let mut out: Vec<PathBuf> = entries
+        .flatten()
+        .map(|e| e.path().join(leaf))
+        .filter(|p| p.is_file())
+        .collect();
+    out.sort();
+    out
+}
+
 /// Where the OpenCode binary actually lives when PATH does not say.
 ///
 /// A GUI app launched from Finder or Explorer inherits a minimal PATH — on
@@ -371,12 +511,11 @@ pub fn opencode_candidates() -> Vec<PathBuf> {
             .join("openhop")
             .join("bin")
             .join("opencode"),
-        // The desktop app ships the real CLI next to its resources. Prefer it
-        // over the Electron launcher: `Contents/MacOS/opencode` starts the
-        // window, it does not understand `run` or `service`.
-        PathBuf::from("/Applications/OpenCode.app/Contents/Resources/opencode-cli"),
-        PathBuf::from("/Applications/OpenCode.app/Contents/MacOS/opencode"),
-        PathBuf::from("/Applications/OpenCode.app/Contents/Resources/opencode"),
+        // The desktop app bundle is deliberately absent here. Its
+        // `Contents/MacOS/opencode` is the Electron GUI, not a CLI: running
+        // `opencode run --session x continue` against it launches a second
+        // copy of the app and never reaches a session. The real binary is
+        // `opencode-cli`, found by `opencode_cli_candidates`.
         // Homebrew on Apple silicon and Intel, then the usual system prefixes.
         PathBuf::from("/opt/homebrew/bin/opencode"),
         PathBuf::from("/usr/local/bin/opencode"),
@@ -417,6 +556,39 @@ pub fn opencode_candidates() -> Vec<PathBuf> {
         );
     }
     v
+}
+
+/// True when a path is the desktop app's GUI executable rather than a CLI.
+///
+/// `OpenCode.app/Contents/MacOS/opencode` is the Electron shell. Running
+/// `opencode run --session x continue` against it opens a second window and
+/// never reaches a session - which is exactly the failure that made the Mac
+/// build unable to resume. It must never be chosen as the CLI.
+pub fn is_desktop_gui_binary(p: &Path) -> bool {
+    let name = p.file_name().and_then(|s| s.to_str()).unwrap_or_default();
+    if name != "opencode" {
+        return false;
+    }
+    let mut in_macos = false;
+    for c in p.components() {
+        if c.as_os_str() == "MacOS" {
+            in_macos = true;
+        }
+    }
+    in_macos
+}
+
+/// Human label for whichever OpenCode binary was found.
+pub fn opencode_kind(p: &Path) -> &'static str {
+    if is_desktop_gui_binary(p) {
+        return "desktop app - not a CLI";
+    }
+    let name = p.file_name().and_then(|s| s.to_str()).unwrap_or_default();
+    if name.starts_with("opencode-cli") {
+        "desktop CLI"
+    } else {
+        "standalone CLI"
+    }
 }
 
 // ---------------------------------------------------------------------------

@@ -218,12 +218,20 @@ pub async fn run(settings: &Settings) -> Vec<Check> {
 
     // 8. opencode binary
     match paths::find_opencode() {
-        Some(p) => out.push(Check::pass("opencode", p.display().to_string())),
+        Some(p) if paths::is_desktop_gui_binary(&p) => out.push(Check::fail(
+            "opencode",
+            format!("{} is the desktop app, not a CLI", p.display()),
+            "set HOPPR_OPENCODE_BIN to opencode-cli and restart Hoppr",
+        )),
+        Some(p) => out.push(Check::pass(
+            "opencode",
+            format!("{} ({})", p.display(), paths::opencode_kind(&p)),
+        )),
         None => out.push(Check::fail(
             "opencode",
             format!(
                 "not on PATH, not in {} known install locations, not in the login shell's PATH",
-                paths::opencode_candidates().len()
+                paths::opencode_candidates().len() + paths::opencode_cli_candidates().len()
             ),
             "set HOPPR_OPENCODE_BIN to the binary and restart Hoppr",
         )),

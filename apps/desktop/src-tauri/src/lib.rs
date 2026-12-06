@@ -186,13 +186,33 @@ async fn resume_last(shared: SharedState<'_>) -> Result<String, String> {
 
     let run = agent.resume_last(None).await.map_err(|e| e.to_string())?;
 
-    Ok(format!(
-        "continue sent — exit {} in {} ms",
-        run.exit_code
-            .map(|c| c.to_string())
-            .unwrap_or_else(|| "?".into()),
-        run.elapsed_ms
-    ))
+    if run.ok {
+        return Ok(format!(
+            "continue sent — exit {} in {} ms",
+            run.exit_code
+                .map(|c| c.to_string())
+                .unwrap_or_else(|| "?".into()),
+            run.elapsed_ms
+        ));
+    }
+
+    // A non-zero exit is a real answer, not a success with a footnote. The
+    // window used to say "continue sent" for both, which is why a broken
+    // binary on the Mac looked like a working hop.
+    let detail = if run.stderr_tail.is_empty() {
+        run.stdout_tail.clone()
+    } else {
+        run.stderr_tail.clone()
+    };
+    let first = detail
+        .lines()
+        .map(str::trim)
+        .find(|l| !l.is_empty())
+        .unwrap_or("no output");
+    Err(match run.log {
+        Some(p) => format!("continue failed — {first} (full log: {p})"),
+        None => format!("continue failed — {first}"),
+    })
 }
 
 #[tauri::command]
@@ -325,10 +345,12 @@ async fn diagnostics(shared: SharedState<'_>) -> Result<String, String> {
 #[tauri::command]
 async fn tail_log(lines: usize) -> Result<Vec<String>, String> {
     let path = paths::opencode_log();
-    let text = match std::fs::read_to_string(&path) {
-        Ok(t) => t,
-        Err(_) => return Ok(Vec::new()),
-    };
+    // Read a bounded tail. The log reaches a gigabyte and reading it whole
+    // blocked the window for seconds every time the activity tab opened.
+    let text = hoppr_core::watch::read_tail(&path, 2 * 1024 * 1024);
+    if text.is_empty() {
+        return Ok(Vec::new());
+    }
 
     let take = lines.clamp(1, 2000);
     let mut out: Vec<String> = text

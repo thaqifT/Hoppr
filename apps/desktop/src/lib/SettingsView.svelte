@@ -7,7 +7,7 @@
   let form = $state<Settings>({
     hoppr_proxy_port: snap.proxy_port,
     warp_proxy_port: snap.warp_proxy_port,
-    hop_cooldown_secs: 20,
+    hop_cooldown_secs: 75,
     auto_hop: true,
     allowlist_only: snap.allowlist_only,
     rotate_on_stale: true,

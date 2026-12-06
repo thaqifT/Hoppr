@@ -63,6 +63,16 @@ export type SessionSummary = {
   tokens: number;
 };
 
+/** The last `continue` Hoppr sent, and whether it landed. */
+export type ResumeRecord = {
+  at: number;
+  session: string;
+  ok: boolean;
+  ms: number;
+  message: string;
+  log: string | null;
+};
+
 export type Snapshot = {
   running: boolean;
   platform: string;
@@ -90,6 +100,8 @@ export type Snapshot = {
   data_dir: string;
   incidents: number;
   last_error: string | null;
+  last_resume: ResumeRecord | null;
+  burnt: number;
   metrics: Metrics;
   usage: Usage | null;
   started_at: number;

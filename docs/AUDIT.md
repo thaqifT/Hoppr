@@ -27,7 +27,7 @@ The goal was not to soften OpenHop. It was to delete every mechanism that would 
 | WARP control via `warp-cli` (`ouc_common.py`) | `crates/hoppr-core/src/warp.rs` | Same commands, typed, with timeouts and `CREATE_NO_WINDOW` on Windows. |
 | Hop: rotate keys → reset endpoint → reconnect → verify | `agent::hop()` | Same sequence. Adds an egress `/64` comparison, so "connected" is not mistaken for "moved". |
 | Log watcher | `crates/hoppr-core/src/watch.rs` | Byte-offset tail, 512 KiB per poll, truncation detection. |
-| `drafts.sqlite` limit clearing | `crates/hoppr-core/src/resume.rs` | Read-write open, table check, narrow `DELETE`, no schema changes. |
+| `drafts.sqlite` limit clearing | removed in beta.6 | The desktop app keeps no limit key in that database - the delete matched zero rows on every platform. The composer gate is renderer state and only a successful turn clears it. |
 | Proxy wiring | `crates/hoppr-core/src/opencode.rs` | Writes `~/.config/opencode/service.json` — OpenCode's own env block. Backs up once, restores on unwire. |
 
 ## Replaced

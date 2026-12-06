@@ -19,7 +19,9 @@ use crate::opencode;
 use crate::paths;
 use crate::proxy::{Metrics, Proxy, ProxyConfig};
 use crate::resume;
-use crate::state::{now_ms, Event, EventKind, HopRecord, Persisted, Runtime, Settings};
+use crate::state::{
+    now_ms, Event, EventKind, HopRecord, Persisted, ResumeRecord, Runtime, Settings,
+};
 use crate::usage::{self, Usage};
 use crate::warp::WarpCli;
 use crate::watch::{Signal, Tailer};
@@ -27,6 +29,13 @@ use crate::watch::{Signal, Tailer};
 const STATUS_TICK: Duration = Duration::from_secs(10);
 const EGRESS_TICK: Duration = Duration::from_secs(60);
 const LOG_TICK: Duration = Duration::from_millis(500);
+/// How far back the startup scan looks for a chat already stuck on the wall.
+/// 4 MB is roughly 3000 lines of OpenCode's log - deeper than a single session
+/// goes, shallow enough to read in a millisecond.
+const STUCK_TAIL_BYTES: u64 = 4 * 1024 * 1024;
+/// Rotations per hop. Cloudflare hands back the same /64 often enough that
+/// three was not enough to get off a dead address.
+const HOP_PASSES: u32 = 6;
 
 /// Enough history to explain a day of limits without turning every snapshot
 /// into a document. The file stays small; the UI shows the newest slice.
@@ -81,6 +90,12 @@ pub struct Snapshot {
     pub data_dir: String,
     pub incidents: u64,
     pub last_error: Option<String>,
+    /// The last `continue` Hoppr sent, and whether it landed. Without this a
+    /// failed resume looks exactly like one that was never attempted.
+    pub last_resume: Option<ResumeRecord>,
+    /// `/64` prefixes known to be out of quota. The UI shows the count; the
+    /// hop loop reads the map.
+    pub burnt: u64,
     pub metrics: MetricsView,
     /// Totals read straight out of OpenCode's own database. `None` when the
     /// database is missing or mid-migration — the UI hides the card rather
@@ -121,6 +136,8 @@ impl Snapshot {
             data_dir: paths::data_dir().display().to_string(),
             incidents: 0,
             last_error: None,
+            last_resume: None,
+            burnt: 0,
             metrics: MetricsView::default(),
             usage: usage::read(&paths::opencode_db()),
             started_at: now_ms(),
@@ -151,6 +168,9 @@ struct Inner {
     metrics: Arc<Metrics>,
     last_hop: RwLock<Option<Instant>>,
     persisted_path: PathBuf,
+    /// `/64` -> unix seconds after which it is worth trying again. Kept live
+    /// in memory so the hop loop reads it without touching the state file.
+    burnt: RwLock<std::collections::BTreeMap<String, u64>>,
 }
 
 #[derive(Clone)]
@@ -173,6 +193,8 @@ impl Agent {
         snap.events = persisted.runtime.events.clone();
         snap.incidents = persisted.runtime.incidents;
         snap.egress_since = persisted.runtime.egress_since;
+        snap.last_resume = persisted.runtime.last_resume.clone();
+        snap.burnt = persisted.runtime.burnt.len() as u64;
 
         let (epoch_tx, epoch_rx) = watch::channel(0u64);
         let (stop_tx, stop_rx) = watch::channel(false);
@@ -200,8 +222,9 @@ impl Agent {
             stop: stop_tx,
             events,
             metrics,
-            last_hop: RwLock::new(None),
+            last_hop: RwLock::new(seed_last_hop(persisted.runtime.last_hop_at)),
             persisted_path: paths::state_file(),
+            burnt: RwLock::new(persisted.runtime.burnt.clone()),
         });
 
         let agent = Agent { inner };
@@ -321,9 +344,11 @@ impl Agent {
         let mut last_err: Option<HopprError> = None;
         let mut moved = false;
 
-        // Each pass rotates the key pair and reconnects. On a healthy link the
-        // first pass moves the /64; a degraded link sometimes needs two.
-        for attempt in 1..=3u32 {
+        // Each pass rotates the key pair and reconnects. Cloudflare hands the
+        // same /64 back often enough that a hop which stops at the first
+        // address change can land straight back on a dead prefix, so a
+        // blacklisted answer is rotated again rather than accepted.
+        for attempt in 1..=HOP_PASSES {
             if let Err(e) = warp.reconnect().await {
                 tracing::warn!(attempt, error = %e, "reconnect failed");
                 last_err = Some(e);
@@ -332,6 +357,14 @@ impl Agent {
 
             match egress::probe(warp_addr).await {
                 Ok(e) => {
+                    let prefix = prefix_of(&e);
+                    if self.is_burnt(&prefix).await {
+                        tracing::info!(attempt, %prefix, "address is burnt, rotating again");
+                        after = Some(e);
+                        last_err = None;
+                        continue;
+                    }
+
                     match &before {
                         Some(b) if egress::moved_from(b, &e) => {
                             moved = true;
@@ -357,6 +390,17 @@ impl Agent {
                     tracing::warn!(attempt, error = %e, "post-hop probe failed");
                     last_err = Some(e);
                 }
+            }
+        }
+
+        // The last pass can end on a burnt address without ever having had a
+        // chance to rotate off it. Say so instead of reporting a clean hop.
+        if let Some(e) = &after {
+            let prefix = prefix_of(e);
+            if self.is_burnt(&prefix).await {
+                last_err = Some(HopprError::Other(format!(
+                    "{prefix} is still out of quota after {HOP_PASSES} rotations"
+                )));
             }
         }
 
@@ -433,53 +477,139 @@ impl Agent {
         let settings = self.settings().await;
         let opencode_bin = paths::find_opencode().ok_or(HopprError::OpenCodeMissing)?;
 
-        let cleared = resume::clear_any_limit()?;
-        tracing::info!(deleted = cleared.deleted, db = ?cleared.database, "cleared limit rows");
-
         let session_id = match session {
             Some(s) => s,
-            None => recover_session(&self.inner.snapshot.read().await.log_path)
-                .ok_or_else(|| HopprError::Other("no session id found in the log".into()))?,
+            None => {
+                let log = self.inner.snapshot.read().await.log_path.clone();
+                recover_session(&log)
+                    .ok_or_else(|| HopprError::Other("no session id found in the log".into()))?
+            }
         };
 
         let url = format!("http://127.0.0.1:{}", settings.hoppr_proxy_port);
+        let started = now_ms();
         let result = resume::continue_session(&opencode_bin, &session_id, &url, None).await;
 
-        let mut snap = self.inner.snapshot.write().await;
-        match &result {
-            Ok(run) => push_event(
-                &mut snap,
-                Event {
-                    at: now_ms(),
-                    kind: EventKind::Continue,
-                    ms: run.elapsed_ms,
-                    message: Some(if run.ok {
-                        "continue sent".to_string()
+        // Two views of the same fact: the timeline wants "what happened and
+        // when", the status card wants the last one at a glance.
+        let record = match &result {
+            Ok(run) => ResumeRecord {
+                at: started,
+                session: session_id.clone(),
+                ok: run.ok,
+                ms: run.elapsed_ms,
+                message: if run.ok {
+                    "continue sent".to_string()
+                } else {
+                    let detail = if run.stderr_tail.is_empty() {
+                        run.stdout_tail.clone()
                     } else {
-                        format!(
-                            "continue exited {}",
-                            run.exit_code
-                                .map(|c| c.to_string())
-                                .unwrap_or_else(|| "?".into())
-                        )
-                    }),
-                    ..Event::default()
+                        run.stderr_tail.clone()
+                    };
+                    first_line(&detail, 200)
                 },
-            ),
-            Err(e) => push_event(
-                &mut snap,
-                Event {
-                    at: now_ms(),
-                    kind: EventKind::Error,
-                    message: Some(format!("continue failed: {e}")),
-                    ..Event::default()
-                },
-            ),
+                log: run.log.clone(),
+            },
+            Err(e) => ResumeRecord {
+                at: started,
+                session: session_id.clone(),
+                ok: false,
+                ms: now_ms().saturating_sub(started),
+                message: e.to_string(),
+                log: None,
+            },
+        };
+
+        {
+            let mut snap = self.inner.snapshot.write().await;
+            match &result {
+                Ok(run) => push_event(
+                    &mut snap,
+                    Event {
+                        at: now_ms(),
+                        kind: EventKind::Continue,
+                        ms: run.elapsed_ms,
+                        message: Some(if run.ok {
+                            "continue sent".to_string()
+                        } else {
+                            format!("continue failed: {}", record.message)
+                        }),
+                        ..Event::default()
+                    },
+                ),
+                Err(e) => push_event(
+                    &mut snap,
+                    Event {
+                        at: now_ms(),
+                        kind: EventKind::Error,
+                        message: Some(format!("continue failed: {e}")),
+                        ..Event::default()
+                    },
+                ),
+            }
+            snap.last_resume = Some(record.clone());
+            snap.updated_at = now_ms();
         }
-        snap.updated_at = now_ms();
-        drop(snap);
+
+        if record.ok {
+            tracing::info!(session = %session_id, ms = record.ms, "continue sent");
+        } else {
+            tracing::warn!(
+                session = %session_id,
+                message = %record.message,
+                log = ?record.log,
+                "continue failed"
+            );
+        }
 
         result
+    }
+
+    /// Mark the address currently in use as out of quota.
+    ///
+    /// Called when a limit arrives, because a limit is the only proof that the
+    /// address is spent. The entry expires rather than being deleted: quotas
+    /// reset on a clock, and an address that was dead at noon is worth trying
+    /// again tomorrow.
+    async fn mark_burnt(&self, prefix: String) {
+        const BURNT_SECS: u64 = 6 * 3_600;
+        let until = now_ms() / 1000 + BURNT_SECS;
+        let mut burnt = self.inner.burnt.write().await;
+        burnt.insert(prefix.clone(), until);
+        // Bounded: a long session on a bad night should not grow the map
+        // without a ceiling.
+        if burnt.len() > 64 {
+            let now = now_ms() / 1000;
+            burnt.retain(|_, t| *t > now);
+            while burnt.len() > 64 {
+                let oldest = burnt
+                    .iter()
+                    .min_by_key(|(_, t)| **t)
+                    .map(|(k, _)| k.clone());
+                match oldest {
+                    Some(k) => {
+                        burnt.remove(&k);
+                    }
+                    None => break,
+                }
+            }
+        }
+        let count = burnt.len() as u64;
+        drop(burnt);
+
+        tracing::info!(%prefix, count, "marked address burnt");
+        self.inner.snapshot.write().await.burnt = count;
+    }
+
+    async fn is_burnt(&self, prefix: &str) -> bool {
+        let now = now_ms() / 1000;
+        self.inner
+            .burnt
+            .read()
+            .await
+            .get(prefix)
+            .map(|until| *until > now)
+            .unwrap_or(false)
     }
 
     fn spawn_status_loop(self, mut stop: watch::Receiver<bool>) {
@@ -551,6 +681,24 @@ impl Agent {
 
             let mut last_session: Option<String> = None;
             let mut incidents = self.inner.snapshot.read().await.incidents;
+            let mut hit_limit = false;
+
+            // A chat can already be sitting on the wall when the app opens.
+            // `start_at_end` makes the tailer blind to it, which is why the
+            // old build only ever helped on the *next* limit. Look once.
+            match crate::watch::find_stuck(&log_path, STUCK_TAIL_BYTES, now_ms()) {
+                Some(stuck) => {
+                    tracing::info!(
+                        session = %stuck.session,
+                        at_ms = ?stuck.at_ms,
+                        "a chat was already stuck on the free limit at startup"
+                    );
+                    last_session = Some(stuck.session);
+                    hit_limit = true;
+                    incidents += 1;
+                }
+                None => tracing::debug!("no stuck chat in the log at startup"),
+            }
 
             loop {
                 tokio::select! {
@@ -566,20 +714,24 @@ impl Agent {
                     }
                 };
 
-                let mut hit_limit = false;
                 for line in &lines {
-                    match &line.signal {
-                        Signal::FreeLimit => hit_limit = true,
-                        Signal::Session(id) => last_session = Some(id.clone()),
-                        Signal::Other => {}
+                    // Session first, and unconditionally: the limit line is
+                    // the one line that names the session, so a classifier
+                    // that returns early on the limit throws the id away.
+                    if let Some(id) = &line.session {
+                        last_session = Some(id.clone());
+                    }
+                    if line.signal == Signal::FreeLimit {
+                        hit_limit = true;
                     }
                 }
 
                 if !hit_limit {
                     continue;
                 }
-
+                hit_limit = false;
                 incidents += 1;
+
                 {
                     let mut s = self.inner.snapshot.write().await;
                     s.incidents = incidents;
@@ -598,6 +750,13 @@ impl Agent {
                 // The limit itself is worth keeping even when auto-hop is off.
                 self.persist().await;
                 tracing::warn!("free limit detected in log");
+
+                // The address we are on just proved it is spent. Remember it
+                // so the hop loop does not land back on it.
+                let current = self.inner.snapshot.read().await.egress.clone();
+                if let Some(e) = current {
+                    self.mark_burnt(prefix_of(&e)).await;
+                }
 
                 let settings = self.settings().await;
                 if !settings.auto_hop {
@@ -618,19 +777,29 @@ impl Agent {
 
                 match self.hop().await {
                     Ok(r) => {
-                        tracing::info!(moved = r.moved, ms = r.ms, "hop complete");
+                        tracing::info!(moved = r.moved, ms = r.ms, message = %r.message, "hop complete");
                         self.persist().await;
-                        if let Some(session) = last_session.clone() {
-                            tokio::time::sleep(Duration::from_millis(1200)).await;
-                            match self.resume_last(Some(session)).await {
-                                Ok(run) => tracing::info!(
-                                    ok = run.ok,
-                                    ms = run.elapsed_ms,
-                                    "continue sent"
-                                ),
-                                Err(e) => tracing::warn!(error = %e, "continue failed"),
+
+                        // A hop that did not move the /64 has not solved
+                        // anything; resuming onto the same address just
+                        // re-hits the wall.
+                        if !r.ok {
+                            continue;
+                        }
+
+                        match last_session.clone() {
+                            Some(session) => {
+                                tokio::time::sleep(Duration::from_millis(1200)).await;
+                                if let Err(e) = self.resume_last(Some(session)).await {
+                                    tracing::warn!(error = %e, "continue failed");
+                                }
                             }
-                            self.persist().await;
+                            // A hop with no session id cannot resume anything.
+                            // Say so: this is the failure that used to look
+                            // like "auto hop does nothing".
+                            None => {
+                                tracing::warn!("hop done but no session id was seen - nothing to resume")
+                            }
                         }
                     }
                     Err(e) => {
@@ -670,6 +839,8 @@ impl Agent {
             events: snap.events.clone(),
             incidents: snap.incidents,
             egress_since: snap.egress_since,
+            burnt: self.inner.burnt.read().await.clone(),
+            last_resume: snap.last_resume.clone(),
         };
         let p = Persisted { settings, runtime };
         if let Err(e) = crate::state::save(&self.inner.persisted_path, &p) {
@@ -690,14 +861,81 @@ fn push_event(snap: &mut Snapshot, event: Event) {
 }
 
 /// Find the most recent `ses_` id in the tail of the log.
+///
+/// Reads the last 4 MB rather than the whole file: OpenCode's log reaches a
+/// gigabyte, and reading it to the end blocked the caller for seconds.
 pub fn recover_session(log_path: &str) -> Option<String> {
-    let text = std::fs::read_to_string(log_path).ok()?;
-    let mut found = None;
-    for line in text.lines().rev().take(4000) {
-        if let Some(id) = crate::watch::extract_session(line) {
-            found = Some(id);
-            break;
-        }
+    let text = crate::watch::read_tail(std::path::Path::new(log_path), STUCK_TAIL_BYTES);
+    text.lines()
+        .rev()
+        .take(4000)
+        .find_map(crate::watch::extract_session)
+}
+
+/// The `/64` an address lives in, or the whole address when it is IPv4.
+fn prefix_of(e: &Egress) -> String {
+    match e.ipv6.as_deref() {
+        Some(v6) => egress::prefix64(v6),
+        None => e.ip.clone(),
     }
-    found
+}
+
+/// Restore the cooldown clock across a restart.
+///
+/// The gate lives in memory as an `Instant`, so a fresh process used to look
+/// like "never hopped" and the startup stuck-chat scan would fire a rotation
+/// on every launch. `last_hop_at` is persisted, so rebuild the instant from
+/// it. A clock that jumped backwards yields `None`, which is the old
+/// behaviour rather than a negative duration.
+fn seed_last_hop(last_hop_at: u64) -> Option<Instant> {
+    if last_hop_at == 0 {
+        return None;
+    }
+    let ago = now_ms().saturating_sub(last_hop_at);
+    Instant::now().checked_sub(Duration::from_millis(ago))
+}
+
+/// First non-empty line, capped. Used to put a child's failure into a field
+/// the window can show without a scrollbar.
+fn first_line(s: &str, max: usize) -> String {
+    let line = s
+        .lines()
+        .map(str::trim)
+        .find(|l| !l.is_empty())
+        .unwrap_or("");
+    if line.chars().count() <= max {
+        return line.to_string();
+    }
+    line.chars().take(max).collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn prefix_uses_the_v6_when_present() {
+        let e = Egress {
+            ip: "2a09:bac5:4d42:1d0f::2e5:11".into(),
+            ipv6: Some("2a09:bac5:4d42:1d0f::2e5:11".into()),
+            ..Default::default()
+        };
+        assert_eq!(prefix_of(&e), "2a09:bac5:4d42:1d0f");
+    }
+
+    #[test]
+    fn prefix_falls_back_to_the_whole_v4() {
+        let e = Egress {
+            ip: "203.0.113.9".into(),
+            ipv4: Some("203.0.113.9".into()),
+            ..Default::default()
+        };
+        assert_eq!(prefix_of(&e), "203.0.113.9");
+    }
+
+    #[test]
+    fn first_line_skips_blanks() {
+        assert_eq!(first_line("\n\n  boom  \nmore", 40), "boom");
+        assert_eq!(first_line("", 40), "");
+    }
 }

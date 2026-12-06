@@ -1,90 +1,32 @@
-//! Clear the client-side free-limit flag and ask OpenCode to carry on.
+//! Ask OpenCode to carry on after a hop.
 //!
-//! Two separate actions:
-//!   1. delete the lock rows from the desktop app's draft database
-//!   2. `opencode run --session <id> continue`, which makes the server send
-//!      the next turn from the session it already has
+//! There is no client-side flag to clear. The desktop app's "Free limit
+//! reached" panel is not stored anywhere: it is rendered from the last turn's
+//! error, and it goes away when a turn succeeds. Hoppr used to delete rows
+//! from the desktop app's draft database on the theory that a `free-limit` key
+//! lived there - there is no such key on either platform, and the delete
+//! matched zero rows every time.
 //!
-//! Both touch only local files and a local process. Nothing here uploads.
+//! So the whole job is one thing: `opencode run --session <id> continue`,
+//! through the new egress, with the child's output kept on disk so a failure
+//! is readable instead of swallowed.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::time::{Duration, Instant};
 
-use rusqlite::{Connection, OpenFlags};
 use tokio::process::Command;
 
 use crate::error::{HopprError, Result};
+use crate::paths;
 use crate::state::now_ms;
 
 /// How long `continue` may run before we give up on it.
-const RUN_TIMEOUT: Duration = Duration::from_secs(180);
-
-/// Keys the desktop app writes when the provider says stop.
-const DEAD_KEYS: &[&str] = &["free-limit", "go-upsell", "free_limit", "limit-reached"];
-
-#[derive(Debug, Clone, serde::Serialize)]
-pub struct ClearResult {
-    pub database: Option<String>,
-    pub deleted: usize,
-    pub had_table: bool,
-}
-
-/// Remove rows that keep the desktop app in a paywalled state.
 ///
-/// Opening read-write is the only way to delete, but the connection is
-/// autocommit and touches a single table — no schema changes, no `VACUUM`,
-/// nothing that can corrupt a database the user still has open.
-pub fn clear_limit(db: &Path) -> Result<ClearResult> {
-    let conn = Connection::open_with_flags(db, OpenFlags::SQLITE_OPEN_READ_WRITE)?;
-
-    let has_table: bool = conn
-        .query_row(
-            "SELECT 1 FROM sqlite_master WHERE type='table' AND name='state'",
-            [],
-            |_| Ok(true),
-        )
-        .unwrap_or(false);
-
-    if !has_table {
-        return Ok(ClearResult {
-            database: Some(db.display().to_string()),
-            deleted: 0,
-            had_table: false,
-        });
-    }
-
-    let mut deleted = 0usize;
-    for key in DEAD_KEYS {
-        deleted += conn.execute("DELETE FROM state WHERE key = ?1", [key])?;
-    }
-
-    // Belt and braces for vendor key naming drift.
-    deleted += conn.execute(
-        "DELETE FROM state WHERE lower(key) LIKE '%free%limit%' \
-                              OR lower(key) LIKE '%quota%exceed%' \
-                              OR lower(key) LIKE '%go%upsell%'",
-        [],
-    )?;
-
-    Ok(ClearResult {
-        database: Some(db.display().to_string()),
-        deleted,
-        had_table: true,
-    })
-}
-
-/// Try every known drafts location, stopping at the first that exists.
-pub fn clear_any_limit() -> Result<ClearResult> {
-    match crate::paths::find_drafts_db() {
-        Some(db) => clear_limit(&db),
-        None => Ok(ClearResult {
-            database: None,
-            deleted: 0,
-            had_table: false,
-        }),
-    }
-}
+/// A `continue` is a real model turn and a long tool loop can run for minutes.
+/// Three hours is not a limit on the turn - it is a limit on a process that
+/// has hung and will never return.
+const RUN_TIMEOUT: Duration = Duration::from_secs(180);
 
 #[derive(Debug, Clone, serde::Serialize)]
 pub struct RunResult {
@@ -93,6 +35,8 @@ pub struct RunResult {
     pub elapsed_ms: u64,
     pub stdout_tail: String,
     pub stderr_tail: String,
+    /// Where the full child output was written, when it could be written.
+    pub log: Option<String>,
 }
 
 /// Send `continue` to an existing session with the proxy environment forced.
@@ -141,16 +85,64 @@ pub async fn continue_session(
         Ok(Ok(out)) => {
             let stdout = String::from_utf8_lossy(&out.stdout).into_owned();
             let stderr = String::from_utf8_lossy(&out.stderr).into_owned();
+            let log = write_run_log(session_id, &stdout, &stderr, out.status.code());
             Ok(RunResult {
                 ok: out.status.success(),
                 exit_code: out.status.code(),
                 elapsed_ms: started.elapsed().as_millis() as u64,
                 stdout_tail: tail(&stdout, 2000),
                 stderr_tail: tail(&stderr, 2000),
+                log,
             })
         }
         Ok(Err(e)) => Err(HopprError::Other(format!("wait opencode: {e}"))),
         Err(_) => Err(HopprError::Timeout("opencode continue")),
+    }
+}
+
+/// Keep the child's output next to Hoppr's own log.
+///
+/// The session id is sanitised to `[A-Za-z0-9_-]` before it reaches a path:
+/// it comes from a log file, and a log line is outside input.
+fn write_run_log(session_id: &str, stdout: &str, stderr: &str, code: Option<i32>) -> Option<String> {
+    let safe: String = session_id
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || c == '_' || c == '-' {
+                c
+            } else {
+                '_'
+            }
+        })
+        .take(80)
+        .collect();
+    if safe.is_empty() {
+        return None;
+    }
+
+    let dir = paths::log_dir().join("continue");
+    if std::fs::create_dir_all(&dir).is_err() {
+        return None;
+    }
+    let path: PathBuf = dir.join(format!("{safe}.log"));
+
+    let mut body = String::with_capacity(stdout.len() + stderr.len() + 128);
+    body.push_str(&format!(
+        "# hoppr continue {}\nexit={:?}\n--- stdout ---\n",
+        session_id,
+        code.unwrap_or(-1)
+    ));
+    body.push_str(stdout);
+    body.push_str("\n--- stderr ---\n");
+    body.push_str(stderr);
+    body.push('\n');
+
+    match std::fs::write(&path, body) {
+        Ok(()) => Some(path.display().to_string()),
+        Err(e) => {
+            tracing::debug!(error = %e, "could not write continue log");
+            None
+        }
     }
 }
 
@@ -163,7 +155,7 @@ fn tail(s: &str, n: usize) -> String {
     while start < trimmed.len() && !trimmed.is_char_boundary(start) {
         start += 1;
     }
-    format!("…{}", &trimmed[start..])
+    format!(".{}", &trimmed[start..])
 }
 
 #[cfg(test)]
@@ -171,38 +163,28 @@ mod tests {
     use super::*;
 
     #[test]
-    fn clears_rows_in_a_temp_db() {
-        // Unique per test process: a fixed path collides with a parallel run of
-        // the same suite and fails on "table already exists".
-        let dir = std::env::temp_dir().join(format!("hoppr-resume-test-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).unwrap();
-        let path = dir.join("drafts.sqlite");
+    fn tails_on_a_char_boundary() {
+        let s = "aaaa\u{1F600}bbbb";
+        let t = tail(s, 5);
+        assert!(t.starts_with('.'));
+        // Must be valid UTF-8, which it is by construction of the type.
+        assert!(t.chars().count() > 0);
+    }
 
-        {
-            let c = Connection::open(&path).unwrap();
-            c.execute("CREATE TABLE state (key TEXT PRIMARY KEY, value TEXT)", [])
-                .unwrap();
-            c.execute(
-                "INSERT INTO state (key, value) VALUES ('free-limit','1')",
-                [],
-            )
-            .unwrap();
-            c.execute("INSERT INTO state (key, value) VALUES ('theme','dark')", [])
-                .unwrap();
-        }
+    #[test]
+    fn keeps_the_whole_string_when_short() {
+        assert_eq!(tail("  hello  ", 100), "hello");
+    }
 
-        let r = clear_limit(&path).unwrap();
-        assert!(r.had_table);
-        assert!(r.deleted >= 1);
-
-        let c = Connection::open(&path).unwrap();
-        let remaining: i64 = c
-            .query_row("SELECT count(*) FROM state", [], |r| r.get(0))
-            .unwrap();
-        assert_eq!(remaining, 1);
-
-        drop(c);
-        let _ = std::fs::remove_dir_all(&dir);
+    #[test]
+    fn run_log_path_is_sanitised() {
+        let out = write_run_log("ses_../evil", "out", "err", Some(0));
+        let path = out.expect("log written");
+        // Every character outside [A-Za-z0-9_-] becomes an underscore, so the
+        // path cannot climb out of the continue directory.
+        assert!(path.contains("ses____evil"), "{path}");
+        assert!(!path.contains("..\\"), "{path}");
+        assert!(!path.contains("../"), "{path}");
+        let _ = std::fs::remove_file(&path);
     }
 }

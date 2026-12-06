@@ -41,28 +41,27 @@ The watch loop is the only one that can start a hop, and a hop is a chain:
 ```
 free-limit line
    └─► agent::hop()    rotate keys, reset endpoint, reconnect, verify /64, bump epoch
-         └─► resume()  DELETE the limit rows, `opencode run --session <id> continue`
+         └─► resume()  `opencode run --session <id> continue` through the new /64
 ```
 
 A hop never blocks the proxy: the accept loop keeps serving, and live tunnels
 are closed by the epoch bump once the new address is proven.
 
 ```
-                    ┌──────────── hoppr-core ────────────┐
-OpenCode            │                                    │
-  HTTPS_PROXY ─────►│ proxy.rs  ── CONNECT ──► socks5.rs │──► WARP 127.0.0.1:40000
-  (41987)           │      │                             │        │
-                    │      └── watch epoch: tunnels die  │        ▼
-                    │          on every hop             │   fresh IPv6 /64
-                    │                                    │
-  opencode.log ────►│ watch.rs ── FreeLimit ──► agent.rs │
-                    │                            │       │
-  drafts.sqlite ◄───│ resume.rs ◄────────────────┘       │
-  opencode run ◄────│ resume::continue_session           │
-                    │                                    │
-                    │ egress.rs ── cdn-cgi/trace ────────┤
-                    │ warp.rs   ── warp-cli ─────────────┤
-                    └────────────────────────────────────┘
+OpenCode                    hoppr-core
+  HTTPS_PROXY -> proxy.rs -- CONNECT --> socks5.rs --> WARP 127.0.0.1:40000
+   (41987)         |                                     |
+                   | watch epoch: tunnels die           |
+                   |     on every hop                  | fresh IPv6 /64
+                   |                                   |
+  opencode.log --> watch.rs -- FreeLimit --> agent.rs ---+
+                                     |
+  opencode-cli --------------------->+
+      (the background service the desktop app already runs,
+       so the resumed turn lands in the window the user is looking at)
+
+  egress.rs --> cdn-cgi/trace
+  warp.rs   --> warp-cli
 ```
 
 ## Modules
@@ -75,8 +74,8 @@ OpenCode            │                                    │
 | `socks5.rs` | Minimal SOCKS5 client to WARP's loopback listener. No auth, ATYP 1/4/3, reply-code checking. |
 | `proxy.rs` | HTTP `CONNECT` server. Allowlist, header cap, upstream failure → 502, tunnel death on hop. |
 | `egress.rs` | Two-source probe (`cdn-cgi/trace` + `ipify`), `/64` comparison. `no_proxy()` so the "direct" probe is actually direct. |
-| `watch.rs` | Byte-offset log tail with truncation detection. Classifies free-limit lines and extracts `ses_…` ids. |
-| `resume.rs` | Narrow `DELETE` from `drafts.sqlite`, then `opencode run --session <id> continue` with proxy env. |
+| `watch.rs` | Byte-offset log tail with truncation detection. Every line is checked for a `ses_…` id, and the free-limit line carries one - which is why the signal and the id are two fields, not one. |
+| `resume.rs` | `opencode run --session <id> continue` with the proxy env forced. Child output goes to a per-session log so a failure is readable. |
 | `opencode.rs` | Read/merge/write `~/.config/opencode/service.json`, with a one-time backup. |
 | `agent.rs` | The state machine: proxy + status loop + watch loop + hop orchestration + `Snapshot`. |
 | `doctor.rs` | 12 checks with a remedy string each. Pure function of `Settings`. |
@@ -110,7 +109,7 @@ The epoch is a `tokio::sync::watch<u64>`. Every relay task holds a receiver and 
 | `%LOCALAPPDATA%\Hoppr\state.json` (win) | read/write |
 | `~/.config/opencode/service.json` | read/write, backed up to `…/Hoppr/service-backup/` first |
 | `~/.local/share/opencode/log/opencode.log` | read, tailed by offset |
-| `%APPDATA%\ai.opencode.desktop\drafts.sqlite` / `~/Library/Application Support/ai.opencode.desktop/drafts.sqlite` | read/write, `DELETE` only |
+| `%APPDATA%\ai.opencode.desktop\drafts.sqlite` / `~/Library/Application Support/ai.opencode.desktop/drafts.sqlite` | read only |
 
 Nothing else. No registry keys beyond the optional autostart entry, no scheduled tasks, no services, no firewall rules.
 

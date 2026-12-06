@@ -359,7 +359,7 @@
   <div class="card">
     <header>
       <span class="title"><span class="idx">{num(base + 1)}</span> Rotation counters</span>
-      <span class="micro">Last hop {lastHopLabel}</span>
+      <span class="micro">Last hop {lastHopLabel}{snap.burnt ? ` · ${snap.burnt} burnt` : ""}</span>
     </header>
     <div class="pad">
       <div class="tiles">
@@ -381,6 +381,23 @@
           <span class="micro">Limits seen</span>
           <span class="v">{snap.incidents}</span>
         </div>
+      </div>
+
+      <div class="field">
+        <span class="micro">Last continue</span>
+        {#if snap.last_resume}
+          <span
+            class="inset"
+            class:bad={!snap.last_resume.ok}
+            title={snap.last_resume.log ?? snap.last_resume.message}
+          >
+            {snap.last_resume.ok ? "sent" : "failed"} · {snap.last_resume.session} · {ago(
+              snap.last_resume.at,
+            )}{snap.last_resume.ok ? "" : ` · ${snap.last_resume.message}`}
+          </span>
+        {:else}
+          <span class="inset">nothing sent yet</span>
+        {/if}
       </div>
 
       <div class="hist">

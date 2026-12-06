@@ -5,6 +5,7 @@
 //! maintain. Writes are atomic (temp file, fsync, rename) so a crash mid-write
 //! can never leave a truncated file behind.
 
+use std::collections::BTreeMap;
 use std::path::Path;
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -47,7 +48,11 @@ impl Default for Settings {
             hoppr_proxy_port: 41987,
             allowlist_only: true,
             auto_hop: true,
-            hop_cooldown_secs: 20,
+            // Cloudflare hands the same /64 back often enough that a tight
+            // cooldown burns three attempts on one address. OpenHop settled on
+            // 75s and its own log shows why: a limit can return 15s after a
+            // change, so the next attempt has to wait longer than that.
+            hop_cooldown_secs: 75,
             rotate_on_stale: true,
             hide_on_close: true,
             launch_at_login: false,
@@ -89,6 +94,22 @@ pub struct Event {
     pub message: Option<String>,
 }
 
+/// Outcome of the last `continue` we sent.
+///
+/// Kept because a resume that fails silently is indistinguishable from a
+/// resume that never happened, and the wall on the user's screen looks the
+/// same either way.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct ResumeRecord {
+    pub at: u64,
+    pub session: String,
+    pub ok: bool,
+    pub ms: u64,
+    pub message: String,
+    /// Where the child's own output was written.
+    pub log: Option<String>,
+}
+
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Runtime {
@@ -106,8 +127,13 @@ pub struct Runtime {
     /// every launch, which made the history tile lie.
     pub incidents: u64,
     /// When the current egress address was first seen. Restarting the app must
-    /// not restart this clock — the tunnel did not move just because we did.
+    /// not restart this clock - the tunnel did not move just because we did.
     pub egress_since: u64,
+    /// `/64` prefixes WARP handed back that had already spent their free
+    /// quota. Key is the prefix, value is when it stops being worth avoiding.
+    /// Persisted so a restart does not march straight back onto a dead address.
+    pub burnt: BTreeMap<String, u64>,
+    pub last_resume: Option<ResumeRecord>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
