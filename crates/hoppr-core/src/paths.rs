@@ -107,6 +107,18 @@ pub fn opencode_log_candidates() -> Vec<PathBuf> {
             .join("opencode")
             .join("log")
             .join("opencode.log"),
+        // The desktop app is its own Electron process and has written its log
+        // in these two places across versions. A `stat` each is cheap; a
+        // watcher pointed at a file nobody writes to is not.
+        h.join("Library")
+            .join("Logs")
+            .join("opencode")
+            .join("opencode.log"),
+        h.join("Library")
+            .join("Application Support")
+            .join("ai.opencode.desktop")
+            .join("logs")
+            .join("opencode.log"),
     ]
 }
 

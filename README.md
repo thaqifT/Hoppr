@@ -147,8 +147,8 @@ Two things a dev build does differently, and both are expected:
   `warp-cli`. There is nothing to bypass.
 - **Notifications may not appear.** macOS only shows banners for apps it has
   registered from a real bundle; a binary started by `cargo` usually does not.
-  The sound is not affected, which is why it exists — `hoppr tone hop` and
-  `hoppr tone limit` play the exact two tones Hoppr uses.
+  The sound is not affected, which is why it exists: `cargo run -p hoppr-cli --
+  tone hop` and `... -- tone limit` play the exact two tones Hoppr uses.
 
 ### Development against another proxy
 
