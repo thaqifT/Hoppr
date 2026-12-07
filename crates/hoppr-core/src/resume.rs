@@ -24,9 +24,13 @@ use crate::state::now_ms;
 /// How long `continue` may run before we give up on it.
 ///
 /// A `continue` is a real model turn and a long tool loop can run for minutes.
-/// Three hours is not a limit on the turn - it is a limit on a process that
-/// has hung and will never return.
-const RUN_TIMEOUT: Duration = Duration::from_secs(180);
+/// A ceiling on a process that has hung and will never return, not a budget for
+/// the turn. The old value was three minutes, which is inside the range of a
+/// real answer on a long chat: the CLI was killed mid-turn and the failure was
+/// reported as if the resume had been rejected. Thirty minutes is longer than
+/// any turn that is still making progress, and matches what the upstream
+/// project allows a resume to take.
+const RUN_TIMEOUT: Duration = Duration::from_secs(1800);
 
 #[derive(Debug, Clone, serde::Serialize)]
 pub struct RunResult {
