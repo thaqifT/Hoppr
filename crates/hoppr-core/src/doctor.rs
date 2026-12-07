@@ -274,6 +274,22 @@ pub async fn run(settings: &Settings) -> Vec<Check> {
         ));
     }
 
+    // 9b. the model the address test will use
+    //
+    // The test burns the same quota the chat will, and it reads the model out
+    // of OpenCode's own row. When that read finds nothing, every hop silently
+    // skips verification - so it is worth one visible line.
+    match crate::sessions::recent(&paths::opencode_db(), 1).first() {
+        Some(s) => match crate::quota::model_of(&s.id) {
+            Some(m) => out.push(Check::pass("opencode model", m)),
+            None => out.push(Check::skip(
+                "opencode model",
+                "the newest chat has no model recorded - the address test will skip",
+            )),
+        },
+        None => out.push(Check::skip("opencode model", "no chat in the log yet")),
+    }
+
     // 10. log file
     let log = paths::opencode_log();
     match std::fs::metadata(&log) {

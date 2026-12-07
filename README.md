@@ -195,7 +195,7 @@ The same core, no window. `status`, `doctor` and `hop` take `--json`.
 | `hoppr run` | Start the proxy and the watcher in the foreground. Wires OpenCode unless `--no-wire`. |
 | `hoppr status` | One screen: WARP state, egress address, wiring, counters. |
 | `hoppr hop` | Rotate now, print the address before and after, and the time it took. |
-| `hoppr doctor` | Thirteen checks, one line each, with a remedy on the line below any failure. |
+| `hoppr doctor` | Fourteen checks, one line each, with a remedy on the line below any failure. |
 | `hoppr wire [port\|url]` | Point OpenCode at Hoppr, or at another local proxy when a port is given. |
 | `hoppr unwire` | Restore `service.json` byte for byte. |
 | `hoppr resume` | Send `continue`, optionally for one session id. |
@@ -205,7 +205,7 @@ The same core, no window. `status`, `doctor` and `hop` take `--json`.
 
 ### By design
 
-- **Local only.** The proxy binds `127.0.0.1:41987` and never `0.0.0.0`. It is not reachable from your LAN or the internet. No remote control channel, no API key.
+- **Local only.** The proxy binds `127.0.0.1:41988` and never `0.0.0.0`. It is not reachable from your LAN or the internet. No remote control channel, no API key.
 - **Zero telemetry.** No analytics, no update check, no crash reporting, no remote config. There is no Hoppr-owned server to send anything to.
 - **Two child processes, both local:** `warp-cli` and `opencode`. The only outbound hosts in the source are Cloudflare's `cdn-cgi/trace` and `api64.ipify.org`, used once per hop to prove the address moved.
 - **Allowlist on by default.** `opencode.ai`, `opencode.com`, `opencode.dev`, `models.dev`. Everything else is refused at 403 unless you turn the allowlist off in Settings.
@@ -216,6 +216,7 @@ The same core, no window. `status`, `doctor` and `hop` take `--json`.
 
 - **WARP proxy mode is MASQUE only.** WireGuard does not work in proxy mode; Hoppr sets `protocol masque` for you.
 - **Cloudflare closes idle proxy requests after 10 seconds.** Streaming is fine; a request that produces nothing for 10 s is cut. That is a WARP constraint, not a Hoppr one.
+- **The free-limit card switch needs OpenCode closed.** It rewrites one expression in OpenCode's `app.asar`, and an app cannot have its own archive rewritten underneath it. Turn the switch on, quit OpenCode, restart Hoppr: it applies at start-up, once. The same switch puts the original bytes back.
 - **Not notarised.** Ad-hoc signed builds run, but Gatekeeper asks once.
 
 `docs/AUDIT.md` lists everything removed from the upstream project and what replaced it, and gives you the greps to check the claims above yourself.

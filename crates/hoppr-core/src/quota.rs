@@ -143,10 +143,23 @@ pub fn model_of(session_id: &str) -> Option<String> {
             |r| r.get(0),
         )
         .ok();
-    let raw = raw?;
-    let v: serde_json::Value = serde_json::from_str(&raw).ok()?;
+    parse_model(&raw?)
+}
+
+/// Pull `provider/id` out of the stored model JSON.
+///
+/// Separate from the query so the shape can be tested without a database.
+fn parse_model(raw: &str) -> Option<String> {
+    let v: serde_json::Value = serde_json::from_str(raw).ok()?;
     let provider = v.get("providerID").and_then(|x| x.as_str())?;
-    let model = v.get("modelID").and_then(|x| x.as_str())?;
+    // The row stores `{"id","providerID","variant"}`, not the
+    // `{"providerID","modelID"}` shape the message rows use. Reading only
+    // `modelID` returned None on every chat, which silently skipped the
+    // address test after every hop — the one thing this module exists for.
+    let model = v
+        .get("modelID")
+        .or_else(|| v.get("id"))
+        .and_then(|x| x.as_str())?;
     Some(format!("{provider}/{model}"))
 }
 
@@ -392,5 +405,31 @@ mod tests {
         assert!(s.session.is_empty());
         assert_eq!(s.count, 0);
         assert!(!s.drop);
+    }
+
+    #[test]
+    fn model_parses_the_row_shape() {
+        // What the desktop app actually writes into session_v2.model.
+        let raw = r#"{"id":"deepseek-v4.1-flash-free","providerID":"opencode","variant":"max"}"#;
+        assert_eq!(
+            parse_model(raw).as_deref(),
+            Some("opencode/deepseek-v4.1-flash-free")
+        );
+    }
+
+    #[test]
+    fn model_parses_the_older_shape() {
+        let raw = r#"{"providerID":"anthropic","modelID":"claude-sonnet-4"}"#;
+        assert_eq!(
+            parse_model(raw).as_deref(),
+            Some("anthropic/claude-sonnet-4")
+        );
+    }
+
+    #[test]
+    fn model_is_none_when_the_row_has_no_model() {
+        assert!(parse_model("{}").is_none());
+        assert!(parse_model("null").is_none());
+        assert!(parse_model("not json").is_none());
     }
 }

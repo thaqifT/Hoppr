@@ -78,7 +78,7 @@ OpenCode                    hoppr-core
 | `resume.rs` | `opencode run --session <id> continue` with the proxy env forced. Child output goes to a per-session log so a failure is readable. |
 | `opencode.rs` | Read/merge/write `~/.config/opencode/service.json`, with a one-time backup. |
 | `agent.rs` | The state machine: proxy + status loop + watch loop + hop orchestration + `Snapshot`. |
-| `doctor.rs` | 13 checks with a remedy string each. Pure function of `Settings`. |
+| `doctor.rs` | 14 checks with a remedy string each. Pure function of `Settings`. |
 | `error.rs` | One enum, no `anyhow`, every variant carries what failed. |
 
 ## The hop

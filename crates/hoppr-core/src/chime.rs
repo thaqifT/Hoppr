@@ -48,9 +48,23 @@ impl Chime {
 /// log line the user will never read. Returns whether a player was spawned.
 pub fn play(kind: Chime) -> bool {
     let Some(wav) = wav_path(kind) else {
+        // The tone file could not be written - a read-only data dir, or a
+        // path the platform refuses. Silence with no line here is the worst
+        // possible answer, because the user has been told a sound exists.
+        tracing::warn!(kind = ?kind, "chime: no wav to play");
         return false;
     };
-    spawn_player(&wav)
+    let played = spawn_player(&wav);
+    if played {
+        tracing::info!(kind = ?kind, wav = %wav.display(), "chime played");
+    } else {
+        tracing::warn!(
+            kind = ?kind,
+            wav = %wav.display(),
+            "chime: generated, but no player could be spawned"
+        );
+    }
+    played
 }
 
 /// Wav beside the rest of Hoppr's state, generated on first use.

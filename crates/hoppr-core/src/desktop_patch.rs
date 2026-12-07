@@ -41,6 +41,14 @@ const OPENHOP_MARK: &str = "/*openhop-nobanner*/!1&&";
 const ANCHOR: &str = "data-component=session-free-limit";
 const STATE_KEY: &str = "`free-limit`";
 
+/// What to tell a user whose OpenCode is open.
+///
+/// The archive can only be rewritten while the app is closed, and "close it
+/// and try again" reads as a dead end when the switch is already on and nothing
+/// appears to happen. The sequence is the instruction: quit OpenCode, restart
+/// Hoppr, and the switch applies itself at start-up.
+const RUNNING_MSG: &str = "quit OpenCode, then restart Hoppr - the switch applies when it starts";
+
 /// Electron's fuse wire sentinel, and the index of the asar-integrity fuse.
 const FUSE_SENTINEL: &[u8] = b"dL7pKGdnNz796PbbjQWNKmHXBZaB9tsX";
 const FUSE_ASAR_INTEGRITY: usize = 4;
@@ -726,7 +734,7 @@ pub fn apply() -> PatchReport {
         None => return refused("could not read OpenCode's build flags; leaving it alone"),
     }
     if app_running(&install) {
-        return refused("OpenCode is running; close it and try again");
+        return refused(RUNNING_MSG);
     }
 
     match apply_archive(&install.asar) {
@@ -782,7 +790,7 @@ pub fn restore() -> PatchReport {
     };
 
     if app_running(&install) {
-        return refused("OpenCode is running; close it and try again");
+        return refused(RUNNING_MSG);
     }
     match restore_archive(&install.asar) {
         Ok(state) => {
