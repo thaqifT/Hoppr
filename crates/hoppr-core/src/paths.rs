@@ -442,7 +442,12 @@ pub fn opencode_cli_candidates() -> Vec<PathBuf> {
     // Newest staged build first.
     staged.reverse();
 
+    // Linux has no `bundled` entries, and `mut` on a vector nothing pushes to
+    // is a warning the workspace treats as an error.
+    #[cfg(any(windows, target_os = "macos"))]
     let mut bundled: Vec<PathBuf> = Vec::new();
+    #[cfg(all(not(windows), not(target_os = "macos")))]
+    let bundled: Vec<PathBuf> = Vec::new();
 
     #[cfg(target_os = "macos")]
     {
