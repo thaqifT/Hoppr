@@ -81,12 +81,11 @@ jobs:
 
           # The sed only annotates well-formed diagnostics. Everything else - a
           # build script, a linker, a missing pkg-config, a download - reaches
-          # here. GitHub keeps the first ten annotations of a step, so this
-          # filters to the lines that actually say what broke instead of
-          # spending the budget on "Downloaded ..." noise.
-          { grep -inE '(^|[^a-z])(error|failed|panicked|cannot find|could not)' clippy.log \
-              || tail -10 clippy.log; } \
-            | head -10 \
+          # here. GitHub keeps the first ten annotations of a step, so cargo's
+          # progress chatter is dropped and the report carries what is left:
+          # the lines around whatever actually broke.
+          grep -vE 'Downloaded|Downloading|Compiling|Checking|Updating|Blocking|Fresh' clippy.log \
+            | tail -12 \
             | while IFS= read -r line; do
                 echo "::error::${line//'%'/'%25'}"
               done
