@@ -70,6 +70,20 @@ jobs:
           cargo clippy --workspace --all-targets --message-format=short -- -D warnings 2>&1 \
             | tee clippy.log \
             | sed -E 's#^([^ :]+):([0-9]+):([0-9]+): (error|warning)(\[[^]]+\])?: (.*)$#::\4 file=\1,line=\2,col=\3::\6#'
+          status=${PIPESTATUS[0]}
+          if [ "$status" -ne 0 ]; then
+            # The sed only annotates well-formed diagnostics. Everything else -
+            # a build script, a linker, a missing pkg-config - reaches this
+            # branch, and without it the job dies as a bare "exit code 101"
+            # with no annotation to say why.
+            echo "clippy exited $status; non-diagnostic output follows"
+            grep -vE '^([^ :]+):([0-9]+):([0-9]+): (error|warning)' clippy.log \
+              | tail -40 \
+              | while IFS= read -r line; do
+                  echo "::error::${line//'%'/'%25'}"
+                done
+            exit "$status"
+          fi
 
       - name: test
         run: cargo test --workspace
