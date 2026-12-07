@@ -115,14 +115,24 @@ brew install node                      # or any Node 20+
 Then:
 
 ```bash
+./scripts/run-mac.sh
+```
+
+That script checks the four things that make a first build fail unreadably —
+Command Line Tools, Rust, Node, and WARP on a mode that can rotate — prints a
+remedy for whichever is missing, then runs `npm ci` once and starts
+`tauri dev`. The window opens on its own when the Rust side finishes: a few
+minutes the first time, seconds after.
+
+Doing it by hand is the same thing:
+
+```bash
 cd apps/desktop
 npm ci
 npx -y @tauri-apps/cli@2 dev
 ```
 
-The window opens on its own once the Rust side finishes compiling — a few
-minutes the first time, seconds after. `npm ci` is a lockfile install, so it
-takes the exact versions CI uses.
+`npm ci` is a lockfile install, so it takes the exact versions CI uses.
 
 Building a `.dmg` instead:
 
