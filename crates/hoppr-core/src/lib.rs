@@ -6,6 +6,7 @@ pub mod error;
 pub mod opencode;
 pub mod paths;
 pub mod proxy;
+pub mod quota;
 pub mod resume;
 pub mod sessions;
 pub mod socks5;

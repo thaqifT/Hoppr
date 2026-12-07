@@ -879,6 +879,88 @@ impl Agent {
 
                         match last_session.clone() {
                             Some(session) => {
+                                // A moved /64 is not the same thing as an
+                                // address with quota left: most shared WARP
+                                // prefixes arrive already spent. Ask first, in
+                                // a chat of Hoppr's own, so the user's chat is
+                                // not handed to a dead address and a fresh
+                                // "continue" is not wasted on it.
+                                let model = crate::quota::model_of(&session);
+                                if settings.verify_ip && model.is_none() {
+                                    tracing::info!(
+                                        session = %session,
+                                        "no model recorded for this chat - skipping the address test"
+                                    );
+                                }
+                                if let (true, Some(model)) = (settings.verify_ip, model) {
+                                    let ip = self
+                                        .inner
+                                        .snapshot
+                                        .read()
+                                        .await
+                                        .egress
+                                        .as_ref()
+                                        .map(|e| e.ip.clone())
+                                        .unwrap_or_default();
+
+                                    if let Some(bin) = paths::find_opencode() {
+                                        let url = format!(
+                                            "http://127.0.0.1:{}",
+                                            settings.hoppr_proxy_port
+                                        );
+                                        let verdict =
+                                            crate::quota::check(&bin, &url, &model, &ip).await;
+                                        let mut s = self.inner.snapshot.write().await;
+                                        let note = match &verdict {
+                                            crate::quota::Verdict::Works => {
+                                                format!("{ip} answers - resuming")
+                                            }
+                                            crate::quota::Verdict::Spent { back_at_ms } => {
+                                                format!(
+                                                    "{ip} is already used up{}",
+                                                    back_at_ms
+                                                        .map(|t| format!(" until {}", t / 1000))
+                                                        .unwrap_or_default()
+                                                )
+                                            }
+                                            crate::quota::Verdict::Unknown(why) => {
+                                                format!(
+                                                    "could not test {ip} ({why}) - resuming anyway"
+                                                )
+                                            }
+                                        };
+                                        push_event(
+                                            &mut s,
+                                            Event {
+                                                at: now_ms(),
+                                                kind: match verdict {
+                                                    crate::quota::Verdict::Works => EventKind::Hop,
+                                                    crate::quota::Verdict::Spent { .. } => {
+                                                        EventKind::Limit
+                                                    }
+                                                    crate::quota::Verdict::Unknown(_) => {
+                                                        EventKind::Error
+                                                    }
+                                                },
+                                                message: Some(note.clone()),
+                                                ..Event::default()
+                                            },
+                                        );
+                                        s.updated_at = now_ms();
+                                        drop(s);
+
+                                        if matches!(verdict, crate::quota::Verdict::Spent { .. }) {
+                                            // Remember it so the next hop does
+                                            // not land back here, then rotate
+                                            // again instead of resuming.
+                                            self.mark_burnt(egress::prefix64(&ip)).await;
+                                            tracing::info!(%ip, "address has no quota left");
+                                            self.persist().await;
+                                            continue;
+                                        }
+                                    }
+                                }
+
                                 tokio::time::sleep(Duration::from_millis(1200)).await;
                                 if let Err(e) = self.resume_last(Some(session)).await {
                                     tracing::warn!(error = %e, "continue failed");

@@ -13,6 +13,7 @@
     rotate_on_stale: true,
     hide_on_close: true,
     launch_at_login: false,
+    verify_ip: true,
     hide_limit_banner: true,
   });
 
@@ -58,6 +59,11 @@
     { key: "rotate_on_stale", title: "Rotate on stale", sub: "Re-key if WARP hands back the same /64." },
     { key: "hide_on_close", title: "Close hides", sub: "Keep running in the tray when the window closes." },
     { key: "launch_at_login", title: "Launch at login", sub: "Start hidden and stay in the tray." },
+    {
+      key: "verify_ip",
+      title: "Test each new address",
+      sub: "Spend one small message in Hoppr’s own chat before resuming onto it.",
+    },
     {
       key: "hide_limit_banner",
       title: "Hide free-limit card",

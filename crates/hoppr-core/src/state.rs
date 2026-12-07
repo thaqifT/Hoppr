@@ -39,6 +39,11 @@ pub struct Settings {
     pub hide_on_close: bool,
     /// Start the agent at login.
     pub launch_at_login: bool,
+    /// Test a fresh address with one cheap message before resuming onto it.
+    /// Most shared WARP `/64`s arrive with their free messages already spent,
+    /// so a hop that only checks "the address changed" keeps landing on dead
+    /// prefixes and the user sees a resume that fails for no visible reason.
+    pub verify_ip: bool,
     /// Switch off OpenCode's "Free limit reached" card. The card replaces the
     /// composer until a stored reset time passes, which is the one thing that
     /// stops the user typing after Hoppr has already moved the egress.
@@ -60,6 +65,9 @@ impl Default for Settings {
             rotate_on_stale: true,
             hide_on_close: true,
             launch_at_login: false,
+            // On by default: OpenHop tested the address before resuming for the
+            // same reason, and a burnt prefix looks exactly like a failed hop.
+            verify_ip: true,
             // On by default: OpenHop ships the same switch on, and a card that
             // outlives the limit it describes is wrong either way.
             hide_limit_banner: true,
