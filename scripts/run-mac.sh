@@ -12,7 +12,11 @@ root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 
 say()  { printf '%s %s\n' "$1" "$2"; }
 ok()   { say "ok  " "$1"; }
-fail() { say "FAIL" "$1"; [ -n "${2:-}" ] && say "    " "→ $2"; exit 1; }
+fail() {
+  say "FAIL" "$1"
+  if [ -n "${2:-}" ]; then say "    " "→ $2"; fi
+  exit 1
+}
 
 # 1. Command Line Tools. Tauri links against the system SDK.
 if xcode-select -p >/dev/null 2>&1; then
