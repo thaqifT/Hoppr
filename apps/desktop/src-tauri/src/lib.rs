@@ -734,6 +734,25 @@ pub fn run() {
 }
 
 fn build_menu(app: &AppHandle) -> tauri::Result<()> {
+    // macOS puts undo/cut/copy/paste in the menu and routes the keyboard
+    // shortcuts through it. Without this submenu, ⌘C and ⌘V do nothing
+    // anywhere in the window - selecting a log line and copying it is dead,
+    // and so is pasting into any field.
+    let edit_menu = Submenu::with_items(
+        app,
+        "Edit",
+        true,
+        &[
+            &PredefinedMenuItem::undo(app, None)?,
+            &PredefinedMenuItem::redo(app, None)?,
+            &PredefinedMenuItem::separator(app)?,
+            &PredefinedMenuItem::cut(app, None)?,
+            &PredefinedMenuItem::copy(app, None)?,
+            &PredefinedMenuItem::paste(app, None)?,
+            &PredefinedMenuItem::select_all(app, None)?,
+        ],
+    )?;
+
     let app_menu = Submenu::with_items(
         app,
         "Hoppr",
@@ -743,7 +762,11 @@ fn build_menu(app: &AppHandle) -> tauri::Result<()> {
             &PredefinedMenuItem::separator(app)?,
             &MenuItem::with_id(app, "settings", "Settings…", true, Some("CmdOrCtrl+,"))?,
             &PredefinedMenuItem::separator(app)?,
+            &PredefinedMenuItem::services(app, None)?,
+            &PredefinedMenuItem::separator(app)?,
             &PredefinedMenuItem::hide(app, None)?,
+            &PredefinedMenuItem::hide_others(app, None)?,
+            &PredefinedMenuItem::show_all(app, None)?,
             &PredefinedMenuItem::separator(app)?,
             &MenuItem::with_id(app, "quit", "Quit Hoppr", true, Some("CmdOrCtrl+Q"))?,
         ],
@@ -778,7 +801,7 @@ fn build_menu(app: &AppHandle) -> tauri::Result<()> {
         ],
     )?;
 
-    let menu = Menu::with_items(app, &[&app_menu, &conn_menu, &view_menu])?;
+    let menu = Menu::with_items(app, &[&app_menu, &edit_menu, &conn_menu, &view_menu])?;
     app.set_menu(menu)?;
     Ok(())
 }
