@@ -39,6 +39,10 @@ pub struct Settings {
     pub hide_on_close: bool,
     /// Start the agent at login.
     pub launch_at_login: bool,
+    /// Switch off OpenCode's "Free limit reached" card. The card replaces the
+    /// composer until a stored reset time passes, which is the one thing that
+    /// stops the user typing after Hoppr has already moved the egress.
+    pub hide_limit_banner: bool,
 }
 
 impl Default for Settings {
@@ -56,6 +60,9 @@ impl Default for Settings {
             rotate_on_stale: true,
             hide_on_close: true,
             launch_at_login: false,
+            // On by default: OpenHop ships the same switch on, and a card that
+            // outlives the limit it describes is wrong either way.
+            hide_limit_banner: true,
         }
     }
 }

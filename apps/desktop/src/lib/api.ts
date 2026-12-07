@@ -73,6 +73,17 @@ export type ResumeRecord = {
   log: string | null;
 };
 
+/** Whether OpenCode's "Free limit reached" card has been switched off. */
+export type PatchState = "patched" | "original" | "missing" | "refused";
+
+export type PatchReport = {
+  state: PatchState;
+  app: string | null;
+  asar: string | null;
+  message: string;
+  resigned: boolean;
+};
+
 export type Snapshot = {
   running: boolean;
   platform: string;
@@ -104,6 +115,7 @@ export type Snapshot = {
   burnt: number;
   metrics: Metrics;
   usage: Usage | null;
+  banner: PatchReport;
   started_at: number;
   updated_at: number;
 };
@@ -139,6 +151,7 @@ export type Settings = {
   rotate_on_stale: boolean;
   hide_on_close: boolean;
   launch_at_login: boolean;
+  hide_limit_banner: boolean;
 };
 
 export const api = {
@@ -153,6 +166,7 @@ export const api = {
   recentSessions: () => invoke<SessionSummary[]>("recent_sessions"),
   resumeSession: (session: string) => invoke<string>("resume_session", { session }),
   diagnostics: () => invoke<string>("diagnostics"),
+  setLimitBanner: (hide: boolean) => invoke<PatchReport>("set_limit_banner", { hide }),
   tailLog: (lines: number) => invoke<string[]>("tail_log", { lines }),
   openDataDir: () => invoke<void>("open_data_dir"),
   openUrl: (url: string) => invoke<void>("open_url", { url }),

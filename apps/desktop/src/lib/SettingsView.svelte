@@ -13,10 +13,13 @@
     rotate_on_stale: true,
     hide_on_close: true,
     launch_at_login: false,
+    hide_limit_banner: true,
   });
 
   let saved = $state(false);
   let note = $state("");
+  let bannerNote = $state("");
+  let bannerBusy = $state(false);
   let diagCopied = $state(false);
   let diagNote = $state("");
   let commitTimer: number | undefined;
@@ -55,7 +58,37 @@
     { key: "rotate_on_stale", title: "Rotate on stale", sub: "Re-key if WARP hands back the same /64." },
     { key: "hide_on_close", title: "Close hides", sub: "Keep running in the tray when the window closes." },
     { key: "launch_at_login", title: "Launch at login", sub: "Start hidden and stay in the tray." },
+    {
+      key: "hide_limit_banner",
+      title: "Hide free-limit card",
+      sub: "Stop OpenCode replacing the chat box with “Free limit reached”.",
+    },
   ];
+
+  const bannerLabel: Record<string, string> = {
+    patched: "Card off",
+    original: "Card on",
+    missing: "No app",
+    refused: "Not changed",
+  };
+
+  async function toggleBanner() {
+    if (bannerBusy) return;
+    bannerBusy = true;
+    bannerNote = "";
+    const next = !form.hide_limit_banner;
+    form.hide_limit_banner = next;
+    touch();
+    try {
+      const report = await api.setLimitBanner(next);
+      bannerNote = report.message;
+      onSaved();
+    } catch (e) {
+      bannerNote = String(e);
+    } finally {
+      bannerBusy = false;
+    }
+  }
 
   async function toggleWire() {
     try {
@@ -111,15 +144,30 @@
     {#each switches as s (s.key)}
       <div class="row">
         <div>
-          <div class="lbl">{s.title}</div>
+          <div class="lbl">
+            {s.title}
+            {#if s.key === "hide_limit_banner"}
+              <span class="tag" class:ok={snap.banner.state === "patched"}>
+                {bannerLabel[snap.banner.state] ?? snap.banner.state}
+              </span>
+            {/if}
+          </div>
           <div class="sub">{s.sub}</div>
+          {#if s.key === "hide_limit_banner" && (bannerNote || snap.banner.message)}
+            <div class="hint">{bannerNote || snap.banner.message}</div>
+          {/if}
         </div>
         <button
           class="sw"
           role="switch"
           aria-checked={form[s.key] === true}
           aria-label={s.title}
+          disabled={s.key === "hide_limit_banner" && bannerBusy}
           onclick={() => {
+            if (s.key === "hide_limit_banner") {
+              toggleBanner();
+              return;
+            }
             (form[s.key] as boolean) = !form[s.key];
             touch();
           }}
@@ -210,6 +258,25 @@
 
 <style>
   .rowend { display: flex; align-items: center; gap: 8px; }
+  .tag {
+    margin-left: 7px;
+    padding: 1px 5px;
+    border: 1px solid var(--line-2);
+    border-radius: 2px;
+    font-family: var(--mono);
+    font-size: 8.5px;
+    letter-spacing: 0.1em;
+    text-transform: uppercase;
+    color: var(--mute);
+  }
+  .tag.ok { color: var(--green); border-color: var(--green); }
+  .hint {
+    margin-top: 3px;
+    font-family: var(--mono);
+    font-size: 9.5px;
+    line-height: 1.5;
+    color: var(--faint);
+  }
   .err {
     margin: 10px 0 0;
     font-family: var(--mono);

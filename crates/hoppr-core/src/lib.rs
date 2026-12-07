@@ -1,4 +1,5 @@
 ﻿pub mod agent;
+pub mod desktop_patch;
 pub mod doctor;
 pub mod egress;
 pub mod error;

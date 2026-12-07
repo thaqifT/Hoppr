@@ -5,11 +5,10 @@
 //! conversation to nudge. This module is the read-only half — the resume itself
 //! still goes through `opencode run --session`, the documented CLI path.
 
-use std::path::Path;
-use std::time::Duration;
-
 use rusqlite::{Connection, OpenFlags};
 use serde::Serialize;
+use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 #[derive(Debug, Clone, Serialize)]
 pub struct SessionSummary {
@@ -83,6 +82,40 @@ pub fn recent(path: &Path, limit: usize) -> Vec<SessionSummary> {
         Ok(iter) => iter.flatten().collect(),
         Err(_) => Vec::new(),
     }
+}
+
+/// The folder a session was started in.
+///
+/// `opencode run --session <id> continue` inherits the working directory of
+/// whoever spawned it, and a macOS app started from Finder has `/` for one.
+/// OpenCode then treats the whole disk as the project: it scans it, and that
+/// scan is what raises "Hoppr would like to access your Photos / Music /
+/// Documents". Resuming in the session's own folder is both correct and quiet.
+///
+/// `None` for a missing database, an unknown session, or an empty column. The
+/// caller decides what to do with that - it must not fall back to inheriting.
+pub fn directory_of(path: &Path, session_id: &str) -> Option<PathBuf> {
+    if !path.exists() || session_id.is_empty() {
+        return None;
+    }
+    let conn = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY)
+        .or_else(|_| Connection::open(path))
+        .ok()?;
+    conn.busy_timeout(Duration::from_millis(800)).ok();
+    conn.pragma_update(None, "query_only", true).ok();
+
+    let dir: Option<String> = conn
+        .query_row(
+            "SELECT directory FROM session_v2 WHERE id = ?1",
+            [session_id],
+            |r| r.get(0),
+        )
+        .ok();
+    let dir = dir?;
+    if dir.trim().is_empty() {
+        return None;
+    }
+    Some(PathBuf::from(dir))
 }
 
 /// `{"id":"…","providerID":"…"}` → `provider/id`. Anything unexpected is left

@@ -316,6 +316,7 @@ async fn diagnostics(shared: SharedState<'_>) -> Result<String, String> {
         snap.opencode_path.as_deref().unwrap_or("not found")
     );
     let _ = writeln!(out, "log: {}", snap.log_path);
+    let _ = writeln!(out, "log detail: {}", log_detail());
     let _ = writeln!(out, "data dir: {}", snap.data_dir);
     let _ = writeln!(out, "hops: {} · limits seen: {}", snap.hops, snap.incidents);
     let _ = writeln!(
@@ -404,6 +405,66 @@ async fn open_data_dir() -> Result<(), String> {
 #[tauri::command]
 async fn quit_app(app: AppHandle) {
     app.exit(0);
+}
+
+/// Size, age, and the other candidate paths for the log Hoppr tails.
+///
+/// "Auto hop does nothing" and "the log is the wrong file" look identical from
+/// the window, so diagnostics answers both at once: whether the file we watch
+/// is being written, and which of the candidates exist at all.
+fn log_detail() -> String {
+    use hoppr_core::state::now_ms;
+
+    let live = paths::opencode_log();
+    let mut parts = Vec::new();
+    match std::fs::metadata(&live) {
+        Ok(m) => {
+            let age = m
+                .modified()
+                .ok()
+                .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+                .map(|d| now_ms().saturating_sub(d.as_millis() as u64) / 1000)
+                .map(|s| format!("{s}s ago"))
+                .unwrap_or_else(|| "unknown age".into());
+            parts.push(format!("{} bytes, last write {age}", m.len()));
+        }
+        Err(_) => parts.push("missing".into()),
+    }
+
+    let others: Vec<String> = paths::opencode_log_candidates()
+        .into_iter()
+        .filter(|p| *p != live && p.is_file())
+        .map(|p| p.display().to_string())
+        .collect();
+    if !others.is_empty() {
+        parts.push(format!("other logs present: {}", others.join(", ")));
+    }
+    parts.join("; ")
+}
+
+/// Switch OpenCode's "Free limit reached" card off (or back on).
+///
+/// Touching that card means rewriting OpenCode's `app.asar`, which is why this
+/// is a button and not something that happens behind the user's back. The
+/// report says what happened either way - a refusal is a normal outcome on a
+/// build that verifies its own files.
+#[tauri::command]
+async fn set_limit_banner(
+    app: AppHandle,
+    shared: SharedState<'_>,
+    hide: bool,
+) -> Result<serde_json::Value, String> {
+    let agent = shared
+        .agent
+        .lock()
+        .map_err(|_| "state poisoned".to_string())?
+        .clone()
+        .ok_or_else(|| "agent is not running".to_string())?;
+
+    let report = agent.set_banner(hide).await;
+    agent.persist().await;
+    let _ = app.emit("state", snapshot_of(&shared).await);
+    serde_json::to_value(report).map_err(|e| e.to_string())
 }
 
 /// Open one of a short list of links in the real browser. The webview must not
@@ -529,6 +590,7 @@ pub fn run() {
             open_data_dir,
             open_url,
             quit_app,
+            set_limit_banner,
         ])
         .on_menu_event(|app, event| {
             let id = event.id().as_ref().to_string();

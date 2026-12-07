@@ -13,12 +13,14 @@ use std::time::{Duration, Instant};
 use serde::{Deserialize, Serialize};
 use tokio::sync::{broadcast, watch, RwLock};
 
+use crate::desktop_patch;
 use crate::egress::{self, Egress};
 use crate::error::{HopprError, Result};
 use crate::opencode;
 use crate::paths;
 use crate::proxy::{Metrics, Proxy, ProxyConfig};
 use crate::resume;
+use crate::sessions;
 use crate::state::{
     now_ms, Event, EventKind, HopRecord, Persisted, ResumeRecord, Runtime, Settings,
 };
@@ -101,6 +103,10 @@ pub struct Snapshot {
     /// database is missing or mid-migration — the UI hides the card rather
     /// than showing zeros as if they were real.
     pub usage: Option<Usage>,
+    /// Whether OpenCode's "Free limit reached" card has been switched off.
+    /// Read once at start-up and after each apply/restore, never on a tick:
+    /// answering it means opening a 250 MB archive.
+    pub banner: desktop_patch::PatchReport,
     pub started_at: u64,
     pub updated_at: u64,
 }
@@ -140,6 +146,13 @@ impl Snapshot {
             burnt: 0,
             metrics: MetricsView::default(),
             usage: usage::read(&paths::opencode_db()),
+            banner: desktop_patch::PatchReport {
+                state: desktop_patch::PatchState::Missing,
+                app: None,
+                asar: None,
+                message: "not checked yet".into(),
+                resigned: false,
+            },
             started_at: now_ms(),
             updated_at: now_ms(),
         }
@@ -171,6 +184,9 @@ struct Inner {
     /// `/64` -> unix seconds after which it is worth trying again. Kept live
     /// in memory so the hop loop reads it without touching the state file.
     burnt: RwLock<std::collections::BTreeMap<String, u64>>,
+    /// Last result of the free-limit card patch. Touching it means reading a
+    /// 250 MB archive, so it is cached here rather than recomputed.
+    patch: RwLock<desktop_patch::PatchReport>,
 }
 
 #[derive(Clone)]
@@ -225,9 +241,37 @@ impl Agent {
             last_hop: RwLock::new(seed_last_hop(persisted.runtime.last_hop_at)),
             persisted_path: paths::state_file(),
             burnt: RwLock::new(persisted.runtime.burnt.clone()),
+            patch: RwLock::new(desktop_patch::PatchReport {
+                state: desktop_patch::PatchState::Missing,
+                app: None,
+                asar: None,
+                message: "not checked yet".into(),
+                resigned: false,
+            }),
         });
 
         let agent = Agent { inner };
+
+        // The card patch runs once, off the runtime: it rewrites a 250 MB file
+        // and (on macOS) re-signs a bundle, neither of which belongs on an
+        // async worker. Failing is fine - the report says why.
+        if agent.settings().await.hide_limit_banner {
+            let a = agent.clone();
+            tokio::spawn(async move {
+                let report = match tokio::task::spawn_blocking(desktop_patch::apply).await {
+                    Ok(report) => report,
+                    Err(e) => desktop_patch::PatchReport {
+                        state: desktop_patch::PatchState::Refused,
+                        app: None,
+                        asar: None,
+                        message: format!("patch task failed: {e}"),
+                        resigned: false,
+                    },
+                };
+                tracing::info!(state = ?report.state, msg = %report.message, "free-limit card");
+                a.set_patch(report).await;
+            });
+        }
 
         {
             let stop = stop_rx.clone();
@@ -254,6 +298,38 @@ impl Agent {
 
     pub async fn snapshot(&self) -> Snapshot {
         self.inner.snapshot.read().await.clone()
+    }
+
+    /// Record the free-limit card result and push it to the UI.
+    pub async fn set_patch(&self, report: desktop_patch::PatchReport) {
+        *self.inner.patch.write().await = report.clone();
+        {
+            let mut snap = self.inner.snapshot.write().await;
+            snap.banner = report;
+            snap.updated_at = now_ms();
+        }
+        self.refresh().await;
+    }
+
+    /// Switch OpenCode's free-limit card off, or put it back.
+    pub async fn set_banner(&self, hide: bool) -> desktop_patch::PatchReport {
+        let report = tokio::task::spawn_blocking(move || {
+            if hide {
+                desktop_patch::apply()
+            } else {
+                desktop_patch::restore()
+            }
+        })
+        .await
+        .unwrap_or_else(|e| desktop_patch::PatchReport {
+            state: desktop_patch::PatchState::Refused,
+            app: None,
+            asar: None,
+            message: format!("patch task failed: {e}"),
+            resigned: false,
+        });
+        self.set_patch(report.clone()).await;
+        report
     }
 
     pub async fn settings(&self) -> Settings {
@@ -292,6 +368,7 @@ impl Agent {
         snap.allowlist_only = settings.allowlist_only;
         snap.auto_hop = settings.auto_hop;
         snap.proxy_port = settings.hoppr_proxy_port;
+        snap.banner = self.inner.patch.read().await.clone();
 
         let m = &self.inner.metrics;
         snap.metrics = MetricsView {
@@ -421,7 +498,7 @@ impl Agent {
         } else if !verified {
             "connected — could not measure the address before the hop".to_string()
         } else {
-            "connected, address unchanged after three rotations".to_string()
+            "connected, address unchanged after {HOP_PASSES} rotations".to_string()
         };
 
         {
@@ -488,7 +565,20 @@ impl Agent {
 
         let url = format!("http://127.0.0.1:{}", settings.hoppr_proxy_port);
         let started = now_ms();
-        let result = resume::continue_session(&opencode_bin, &session_id, &url, None).await;
+
+        // Resume *in the chat's own folder*. Inheriting ours is what made the
+        // Mac build scan the whole disk: a Finder-launched app has `/` for a
+        // working directory, so OpenCode treated the filesystem as the project.
+        // When the folder is unknown, use an empty run directory rather than
+        // passing nothing - nothing means "inherit", and inherit is the bug.
+        let dir = sessions::directory_of(&paths::opencode_db(), &session_id)
+            .filter(|d| d.is_dir())
+            .unwrap_or_else(|| {
+                let d = paths::data_dir().join("run");
+                let _ = std::fs::create_dir_all(&d);
+                d
+            });
+        let result = resume::continue_session(&opencode_bin, &session_id, &url, Some(&dir)).await;
 
         // Two views of the same fact: the timeline wants "what happened and
         // when", the status card wants the last one at a glance.

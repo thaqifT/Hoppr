@@ -80,8 +80,62 @@ pub fn opencode_dir() -> PathBuf {
     home().join(".local").join("share").join("opencode")
 }
 
+/// Every place OpenCode has been seen to keep its log.
+///
+/// The CLI uses XDG on all three platforms, so `~/.local/share/opencode/log`
+/// is the one that answers on a headless box. The macOS desktop build is the
+/// reason this is a list: when its server runs under the app's own sandbox it
+/// has been seen writing under `Library/Application Support` instead, and a
+/// watcher pointed at a file nobody writes to never sees a limit line - which
+/// looks exactly like "auto hop does nothing".
+pub fn opencode_log_candidates() -> Vec<PathBuf> {
+    let h = home();
+    vec![
+        h.join(".local")
+            .join("share")
+            .join("opencode")
+            .join("log")
+            .join("opencode.log"),
+        h.join("Library")
+            .join("Application Support")
+            .join("opencode")
+            .join("log")
+            .join("opencode.log"),
+        h.join(".opencode").join("log").join("opencode.log"),
+        h.join(".local")
+            .join("state")
+            .join("opencode")
+            .join("log")
+            .join("opencode.log"),
+    ]
+}
+
+/// The log OpenCode is actually writing to.
+///
+/// Resolved once and remembered: the tailer holds a byte offset into one file,
+/// and a resolver that changed its mind mid-session would silently reset that
+/// offset to a different file's length. When nothing exists yet the canonical
+/// path is returned so the answer is still stable.
 pub fn opencode_log() -> PathBuf {
-    opencode_dir().join("log").join("opencode.log")
+    static CELL: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
+    CELL.get_or_init(|| {
+        let mut best: Option<(std::time::SystemTime, PathBuf)> = None;
+        for p in opencode_log_candidates() {
+            let Ok(meta) = std::fs::metadata(&p) else {
+                continue;
+            };
+            if !meta.is_file() {
+                continue;
+            }
+            let at = meta.modified().unwrap_or(std::time::UNIX_EPOCH);
+            if best.as_ref().map_or(true, |(t, _)| at > *t) {
+                best = Some((at, p));
+            }
+        }
+        best.map(|(_, p)| p)
+            .unwrap_or_else(|| opencode_dir().join("log").join("opencode.log"))
+    })
+    .clone()
 }
 
 pub fn opencode_db() -> PathBuf {
@@ -223,7 +277,66 @@ pub fn warp_cli_candidates() -> Vec<PathBuf> {
     v
 }
 
+// ---------------------------------------------------------------------------
+// Discovery, resolved once
+// ---------------------------------------------------------------------------
+//
+// Every probe below is a `stat` on a fixed path. That is cheap on Linux and
+// Windows, and it is not free on macOS: a `stat` that lands in a TCC-gated
+// folder is what raises "Hoppr would like to access files in your Pictures
+// folder", and an app that re-probes on a ten second tick raises it over and
+// over. Two rules follow from that, and both are load-bearing:
+//
+//   1. No directory walk, and no shell. The candidate list is static. There is
+//      no `read_dir` over home, no glob over a version manager, and nothing
+//      spawns the user's login shell - `.zshrc` belongs to the user, and we do
+//      not get to run it behind their back.
+//   2. A hit is remembered for the life of the process, and a miss is
+//      remembered for `MISS_TTL_MS`, so the status tick costs nothing.
+//
+// This is the same shape as OpenHop's `ouc_common.find_opencode_cli`: a short
+// literal tuple, `shutil.which`, and nothing that walks.
+
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::OnceLock;
+
+/// How long a "not installed" answer is trusted before probing again.
+const MISS_TTL_MS: u64 = 30_000;
+
+fn memo(
+    cell: &'static OnceLock<Option<PathBuf>>,
+    missed_at: &'static AtomicU64,
+    resolve: impl FnOnce() -> Option<PathBuf>,
+) -> Option<PathBuf> {
+    if let Some(Some(hit)) = cell.get() {
+        return Some(hit.clone());
+    }
+    if missed_at.load(Ordering::Relaxed) != 0 {
+        let now = crate::state::now_ms();
+        if now.saturating_sub(missed_at.load(Ordering::Relaxed)) < MISS_TTL_MS {
+            return None;
+        }
+    }
+    match resolve() {
+        Some(found) => {
+            let _ = cell.set(Some(found.clone()));
+            missed_at.store(0, Ordering::Relaxed);
+            Some(found)
+        }
+        None => {
+            missed_at.store(crate::state::now_ms(), Ordering::Relaxed);
+            None
+        }
+    }
+}
+
 pub fn find_warp_cli() -> Option<PathBuf> {
+    static CELL: OnceLock<Option<PathBuf>> = OnceLock::new();
+    static MISS: AtomicU64 = AtomicU64::new(0);
+    memo(&CELL, &MISS, resolve_warp_cli)
+}
+
+fn resolve_warp_cli() -> Option<PathBuf> {
     if let Some(env) = std::env::var_os("HOPPR_WARP_BIN") {
         let p = PathBuf::from(env);
         if p.is_file() {
@@ -237,6 +350,12 @@ pub fn find_warp_cli() -> Option<PathBuf> {
 }
 
 pub fn find_opencode() -> Option<PathBuf> {
+    static CELL: OnceLock<Option<PathBuf>> = OnceLock::new();
+    static MISS: AtomicU64 = AtomicU64::new(0);
+    memo(&CELL, &MISS, resolve_opencode)
+}
+
+fn resolve_opencode() -> Option<PathBuf> {
     if let Some(env) = std::env::var_os("HOPPR_OPENCODE_BIN") {
         let p = PathBuf::from(env);
         if p.is_file() {
@@ -259,12 +378,9 @@ pub fn find_opencode() -> Option<PathBuf> {
         return Some(p);
     }
 
-    // Everything below is a guess at a path. The desktop app's GUI executable
-    // is not a CLI and never goes in this list - see `opencode_candidates`.
-    opencode_candidates()
-        .into_iter()
-        .find(|p| p.is_file())
-        .or_else(|| login_shell_which("opencode"))
+    // Last: the literal install locations. The desktop app's GUI executable is
+    // not a CLI and never goes in this list - see `opencode_candidates`.
+    opencode_candidates().into_iter().find(|p| p.is_file())
 }
 
 /// The CLI the OpenCode desktop app itself runs.
@@ -369,87 +485,6 @@ pub fn opencode_cli_candidates() -> Vec<PathBuf> {
         .collect()
 }
 
-/// Ask the user's login shell where a command lives.
-///
-/// The candidate list below is a guess at where an installer puts things. This
-/// is the answer: the user's own `PATH`, read from `.zprofile` / `.zshrc` /
-/// `.bash_profile` by the shell that would have run `opencode` in a terminal.
-///
-/// Cost is the reason it is last and cached. A shell start-up can run plugin
-/// managers and take a second or two, and `find_opencode` is called on every
-/// status tick, so the answer is resolved at most once per process and the
-/// whole thing is abandoned after three seconds. A thread that overruns is
-/// leaked rather than waited on; it holds nothing but its own stack.
-#[cfg(unix)]
-fn login_shell_which(cmd: &str) -> Option<PathBuf> {
-    use std::sync::OnceLock;
-
-    static CACHE: OnceLock<Option<PathBuf>> = OnceLock::new();
-
-    CACHE
-        .get_or_init(|| {
-            use std::io::Read;
-            use std::process::{Command, Stdio};
-            use std::sync::mpsc;
-            use std::time::Duration;
-
-            let shell = std::env::var_os("SHELL").unwrap_or_else(|| "/bin/sh".into());
-            // `-l` reads the login files, `-i` reads .zshrc (where most people
-            // put PATH), `-c` runs one command. Without `-i` a zsh user's PATH
-            // is invisible, which is the whole problem being solved here.
-            let mut child = Command::new(shell)
-                .args(["-lic", &format!("command -v {cmd}")])
-                .stdin(Stdio::null())
-                .stdout(Stdio::piped())
-                .stderr(Stdio::null())
-                .spawn()
-                .ok()?;
-
-            let mut stdout = child.stdout.take()?;
-            let (tx, rx) = mpsc::channel();
-            std::thread::spawn(move || {
-                let mut buf = String::new();
-                let _ = stdout.read_to_string(&mut buf);
-                let _ = tx.send(buf);
-            });
-
-            let Ok(raw) = rx.recv_timeout(Duration::from_secs(3)) else {
-                let _ = child.kill();
-                return None;
-            };
-            let _ = child.wait();
-
-            // A chatty rc file can print banners. Take the first line that is
-            // an absolute path and actually exists.
-            raw.lines()
-                .map(str::trim)
-                .filter(|l| l.starts_with('/'))
-                .map(PathBuf::from)
-                .find(|p| p.is_file())
-        })
-        .clone()
-}
-
-#[cfg(not(unix))]
-fn login_shell_which(_cmd: &str) -> Option<PathBuf> {
-    None
-}
-
-/// Expand `<root>/*/bin/<leaf>` without pulling in a glob crate. Used for
-/// version-managed runtimes, where the directory name is the version.
-fn expand_one_level(root: &Path, leaf: &str) -> Vec<PathBuf> {
-    let Ok(entries) = std::fs::read_dir(root) else {
-        return Vec::new();
-    };
-    let mut out: Vec<PathBuf> = entries
-        .flatten()
-        .map(|e| e.path().join("bin").join(leaf))
-        .filter(|p| p.is_file())
-        .collect();
-    out.sort();
-    out
-}
-
 /// Expand `<root>/*/<leaf>` with no `bin` level. The desktop app stages its
 /// CLI as `cli/<version>-<arch>/opencode-cli`, so the version is the folder
 /// and the binary sits straight inside it.
@@ -471,8 +506,8 @@ fn expand_flat(root: &Path, leaf: &str) -> Vec<PathBuf> {
 
 /// Where the OpenCode binary actually lives when PATH does not say.
 ///
-/// A GUI app launched from Finder or Explorer inherits a minimal PATH — on
-/// macOS just `/usr/bin:/bin:/usr/sbin:/sbin` — so `which opencode` inside the
+/// A GUI app launched from Finder or Explorer inherits a minimal PATH â€” on
+/// macOS just `/usr/bin:/bin:/usr/sbin:/sbin` â€” so `which opencode` inside the
 /// bundle finds nothing even when the CLI is installed and running. These are
 /// the install locations each platform's installer and package managers use.
 ///
@@ -521,19 +556,6 @@ pub fn opencode_candidates() -> Vec<PathBuf> {
         PathBuf::from("/usr/local/bin/opencode"),
         PathBuf::from("/usr/bin/opencode"),
     ];
-
-    // Version-managed Node runtimes keep the binary under the version.
-    v.extend(expand_one_level(
-        &h.join(".nvm").join("versions").join("node"),
-        "opencode",
-    ));
-    v.extend(expand_one_level(
-        &h.join(".local")
-            .join("share")
-            .join("fnm")
-            .join("node-versions"),
-        "opencode",
-    ));
 
     // Windows npm shims. APPDATA and LOCALAPPDATA do not exist on macOS or
     // Linux, so these never fire there.
@@ -589,6 +611,64 @@ pub fn opencode_kind(p: &Path) -> &'static str {
     } else {
         "standalone CLI"
     }
+}
+
+/// Every place an installer puts the desktop app's `app.asar`.
+///
+/// Static, short, and only the paths an installer actually writes to. This is
+/// read once at start-up when the user has asked for the free-limit card to be
+/// switched off, not on a timer.
+pub fn opencode_asar_candidates() -> Vec<PathBuf> {
+    let mut v = Vec::new();
+
+    #[cfg(target_os = "macos")]
+    {
+        v.push(PathBuf::from(
+            "/Applications/OpenCode.app/Contents/Resources/app.asar",
+        ));
+        v.push(home().join("Applications/OpenCode.app/Contents/Resources/app.asar"));
+        // Some builds install under the bundle identifier instead.
+        v.push(PathBuf::from(
+            "/Applications/ai.opencode.desktop.app/Contents/Resources/app.asar",
+        ));
+        v.push(home().join("Applications/ai.opencode.desktop.app/Contents/Resources/app.asar"));
+    }
+    #[cfg(windows)]
+    {
+        if let Some(lad) = std::env::var_os("LOCALAPPDATA") {
+            let base = PathBuf::from(lad);
+            v.push(
+                base.join("Programs")
+                    .join("ai.opencode.desktop")
+                    .join("resources")
+                    .join("app.asar"),
+            );
+            v.push(
+                base.join("Programs")
+                    .join("OpenCode")
+                    .join("resources")
+                    .join("app.asar"),
+            );
+            v.push(base.join("OpenCode").join("resources").join("app.asar"));
+        }
+        if let Some(pf) = std::env::var_os("ProgramFiles") {
+            v.push(
+                PathBuf::from(pf)
+                    .join("OpenCode")
+                    .join("resources")
+                    .join("app.asar"),
+            );
+        }
+    }
+    #[cfg(all(not(windows), not(target_os = "macos")))]
+    {
+        v.push(PathBuf::from("/opt/OpenCode/resources/app.asar"));
+        v.push(PathBuf::from(
+            "/usr/lib/opencode-desktop/resources/app.asar",
+        ));
+    }
+
+    v
 }
 
 // ---------------------------------------------------------------------------

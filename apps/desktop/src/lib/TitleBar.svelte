@@ -18,7 +18,6 @@
   } = $props();
 
   const mac = $derived(platform === "macos");
-  const osLabel = $derived(platform === "macos" ? "MACOS" : platform === "windows" ? "WINDOWS" : platform.toUpperCase());
   const win = getCurrentWindow();
 
   const tabs: { id: View; label: string }[] = [
