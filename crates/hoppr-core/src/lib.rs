@@ -2,6 +2,7 @@ pub mod agent;
 pub mod chime;
 pub mod desktop_patch;
 pub mod doctor;
+pub mod drafts;
 pub mod egress;
 pub mod error;
 pub mod opencode;

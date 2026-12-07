@@ -604,6 +604,14 @@ impl Agent {
                 let _ = std::fs::create_dir_all(&d);
                 d
             });
+        // The chat had already given up before this run started. Dropping the
+        // cached "we are over the limit" row is what lets OpenCode paint the
+        // composer again after the address moved - without it the hop works and
+        // the wall stays on screen, which reads as "Hoppr does nothing".
+        let cleared = crate::drafts::clear_free_limit();
+        if cleared > 0 {
+            tracing::info!(rows = cleared, "cleared OpenCode's cached limit state");
+        }
         let result = resume::continue_session(&opencode_bin, &session_id, &url, Some(&dir)).await;
 
         // Two views of the same fact: the timeline wants "what happened and
