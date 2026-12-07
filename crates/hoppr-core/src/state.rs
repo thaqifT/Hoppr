@@ -39,6 +39,10 @@ pub struct Settings {
     pub hide_on_close: bool,
     /// Start the agent at login.
     pub launch_at_login: bool,
+    /// Play a sound when a limit is found and when a hop lands somewhere new.
+    /// The window is usually behind the editor, so this is the only evidence
+    /// that anything happened.
+    pub chime: bool,
     /// Test a fresh address with one cheap message before resuming onto it.
     /// Most shared WARP `/64`s arrive with their free messages already spent,
     /// so a hop that only checks "the address changed" keeps landing on dead
@@ -65,6 +69,7 @@ impl Default for Settings {
             rotate_on_stale: true,
             hide_on_close: true,
             launch_at_login: false,
+            chime: true,
             // On by default: OpenHop tested the address before resuming for the
             // same reason, and a burnt prefix looks exactly like a failed hop.
             verify_ip: true,

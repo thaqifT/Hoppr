@@ -96,12 +96,64 @@ Get-FileHash .\Hoppr_0.1.0_x64-setup.exe -Algorithm SHA256
 
 ### From source
 
+Clone and run — no DMG, no signing, no notarisation. This is the path to use on
+a Mac you are testing on.
+
 ```bash
 git clone https://github.com/thaqifT/Hoppr
 cd Hoppr
-npm ci --prefix apps/desktop
-cd apps/desktop && cargo tauri build      # dmg + app on macOS, nsis on Windows
 ```
+
+macOS needs a compiler and two toolchains first:
+
+```bash
+xcode-select --install                  # Command Line Tools; skip if already there
+curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh
+brew install node                      # or any Node 20+
+```
+
+Then:
+
+```bash
+cd apps/desktop
+npm ci
+npx -y @tauri-apps/cli@2 dev
+```
+
+The window opens on its own once the Rust side finishes compiling — a few
+minutes the first time, seconds after. `npm ci` is a lockfile install, so it
+takes the exact versions CI uses.
+
+Building a `.dmg` instead:
+
+```bash
+cd apps/desktop
+npx -y @tauri-apps/cli@2 build          # dmg + app on macOS, nsis on Windows
+```
+
+Two things a dev build does differently, and both are expected:
+
+- **It is not sandboxed and not signed.** It runs, it embeds, it talks to
+  `warp-cli`. There is nothing to bypass.
+- **Notifications may not appear.** macOS only shows banners for apps it has
+  registered from a real bundle; a binary started by `cargo` usually does not.
+  The sound is not affected, which is why it exists — `hoppr tone hop` and
+  `hoppr tone limit` play the exact two tones Hoppr uses.
+
+### Development against another proxy
+
+If something else already owns OpenCode's traffic (OpenHop on `41987`, say) and
+you want Hoppr to stay off it while you work:
+
+```bash
+hoppr wire 41987     # point OpenCode back at the everyday proxy
+hoppr wire           # point it at Hoppr again
+hoppr unwire         # restore the file Hoppr found the first time
+```
+
+`hoppr wire` with no argument uses Hoppr's own port. OpenCode has to be
+restarted for any of it to take effect — it reads `service.json` once at
+launch.
 
 The CLI is the same engine with no window:
 
@@ -133,10 +185,11 @@ The same core, no window. `status`, `doctor` and `hop` take `--json`.
 | `hoppr run` | Start the proxy and the watcher in the foreground. Wires OpenCode unless `--no-wire`. |
 | `hoppr status` | One screen: WARP state, egress address, wiring, counters. |
 | `hoppr hop` | Rotate now, print the address before and after, and the time it took. |
-| `hoppr doctor` | Twelve checks, one line each, with a remedy on the line below any failure. |
-| `hoppr wire` | Point OpenCode at Hoppr through its own `service.json`. |
+| `hoppr doctor` | Thirteen checks, one line each, with a remedy on the line below any failure. |
+| `hoppr wire [port\|url]` | Point OpenCode at Hoppr, or at another local proxy when a port is given. |
 | `hoppr unwire` | Restore `service.json` byte for byte. |
 | `hoppr resume` | Send `continue`, optionally for one session id. |
+| `hoppr tone [hop\|limit]` | Play the two sounds the watcher uses, so a silent machine can be checked. |
 
 ## Safety and limits
 

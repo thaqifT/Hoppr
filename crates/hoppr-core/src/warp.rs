@@ -26,6 +26,42 @@ pub struct Status {
     pub raw: String,
 }
 
+/// Whether the daemon accepted one rotation subcommand.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Step {
+    Ok,
+    /// It answered, and the answer was no. The text is what it said.
+    Refused(String),
+}
+
+impl Step {
+    pub fn ok(&self) -> bool {
+        matches!(self, Step::Ok)
+    }
+}
+
+/// What `rotate_egress` managed to do.
+#[derive(Debug, Clone)]
+pub struct RotateOutcome {
+    pub keys: Step,
+    pub endpoint: Step,
+}
+
+impl RotateOutcome {
+    /// The first refusal, for a line the user can act on.
+    pub fn first_error(&self) -> Option<String> {
+        match (&self.keys, &self.endpoint) {
+            (Step::Refused(e), _) => Some(format!("tunnel rotate-keys: {e}")),
+            (_, Step::Refused(e)) => Some(format!("tunnel endpoint reset: {e}")),
+            _ => None,
+        }
+    }
+
+    pub fn all_ok(&self) -> bool {
+        self.keys.ok() && self.endpoint.ok()
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct WarpCli {
     pub path: PathBuf,
@@ -198,10 +234,54 @@ impl WarpCli {
 
     /// Rotate the key pair and reset the endpoint — this is what actually
     /// moves the egress address to a different Cloudflare /64.
-    pub async fn rotate_egress(&self) -> Result<()> {
-        self.exec_quiet(&["tunnel", "rotate-keys"]).await;
-        self.exec_quiet(&["tunnel", "endpoint", "reset"]).await;
-        Ok(())
+    ///
+    /// Both steps are best-effort by nature, but silence here is expensive: a
+    /// `warp-cli` that does not know `tunnel rotate-keys` reconnects to the
+    /// same /64 every time, and the window then reports "unchanged after N
+    /// rotations" with no clue why. So each step records whether the daemon
+    /// accepted it, and the caller can say which one did not.
+    pub async fn rotate_egress(&self) -> RotateOutcome {
+        let keys = self.try_step(&["tunnel", "rotate-keys"]).await;
+        let endpoint = self.try_step(&["tunnel", "endpoint", "reset"]).await;
+        let outcome = RotateOutcome { keys, endpoint };
+        if let Some(err) = outcome.first_error() {
+            tracing::warn!(error = %err, "WARP refused a rotation step");
+        }
+        outcome
+    }
+
+    async fn try_step(&self, args: &[&str]) -> Step {
+        match self.exec_raw(args, CMD_TIMEOUT).await {
+            Ok(out) if out.status.success() => Step::Ok,
+            Ok(out) => {
+                let stderr = String::from_utf8_lossy(&out.stderr).trim().to_string();
+                let stdout = String::from_utf8_lossy(&out.stdout).trim().to_string();
+                let text = if stderr.is_empty() { stdout } else { stderr };
+                Step::Refused(if text.is_empty() {
+                    format!("{} exited {}", args.join(" "), out.status)
+                } else {
+                    text
+                })
+            }
+            Err(e) => Step::Refused(e.to_string()),
+        }
+    }
+
+    /// Does this `warp-cli` expose the two rotation subcommands?
+    ///
+    /// Asked with `--help`, never by running them: on a daemon that accepts the
+    /// command, "checking" would rotate the user's keys.
+    pub async fn rotation_supported(&self) -> bool {
+        let Ok(out) = self.exec_raw(&["tunnel", "--help"], CMD_TIMEOUT).await else {
+            return false;
+        };
+        let text = format!(
+            "{}{}",
+            String::from_utf8_lossy(&out.stdout),
+            String::from_utf8_lossy(&out.stderr)
+        )
+        .to_ascii_lowercase();
+        text.contains("rotate-keys")
     }
 
     /// Poll until the daemon reports connected, or give up.
@@ -223,14 +303,22 @@ impl WarpCli {
     /// Order matters: rotate before disconnect so the daemon holds the new key
     /// pair when it re-establishes, and reset the endpoint so the anycast
     /// resolver is free to hand back a different ingress.
-    pub async fn reconnect(&self) -> Result<u64> {
+    pub async fn reconnect(&self) -> Result<(u64, RotateOutcome)> {
         let started = Instant::now();
-        self.rotate_egress().await?;
+        let rotated = self.rotate_egress().await;
+        if !rotated.all_ok() {
+            // Not fatal: a reconnect without a key rotation still sometimes
+            // lands on a different anycast ingress. The caller reports it.
+            tracing::warn!(
+                detail = rotated.first_error().unwrap_or_default(),
+                "reconnect without a full rotation"
+            );
+        }
         let _ = self.disconnect().await;
         tokio::time::sleep(Duration::from_millis(800)).await;
         self.connect().await?;
         self.wait_connected(Duration::from_secs(45)).await?;
-        Ok(started.elapsed().as_millis() as u64)
+        Ok((started.elapsed().as_millis() as u64, rotated))
     }
 }
 

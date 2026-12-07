@@ -19,8 +19,10 @@ COMMANDS
   hop        rotate the WARP key pair and prove a new address
   doctor     every dependency, one line each
   wire       point OpenCode at hoppr (~/.config/opencode/service.json)
+             `wire 41987` sends it to another local proxy instead
   unwire     put service.json back the way it was
   resume     clear the limit rows and send `continue` [session-id]
+  tone       play the limit or hop sound (tone limit | tone hop)
   version    print the version
 
 FLAGS
@@ -72,15 +74,37 @@ async fn dispatch(args: &[String]) -> i32 {
         "status" => cmd_status(json).await,
         "doctor" => cmd_doctor(json).await,
         "hop" => cmd_hop(json).await,
-        "wire" => cmd_wire().await,
+        "wire" => cmd_wire(args).await,
         "unwire" => cmd_unwire().await,
         "resume" => cmd_resume(args).await,
+        "tone" => cmd_tone(args),
         "run" => cmd_run(args).await,
         other => {
             eprintln!("unknown command: {other}\n");
             print!("{HELP}");
             2
         }
+    }
+}
+
+/// `hoppr tone hop` - the same code path the watcher uses, so a silent machine
+/// can be diagnosed without waiting for a limit to actually happen.
+fn cmd_tone(args: &[String]) -> i32 {
+    let which = args.iter().skip(1).find(|a| !a.starts_with('-'));
+    let kind = match which.map(|s| s.as_str()) {
+        Some("hop") => hoppr_core::chime::Chime::Hop,
+        Some("limit") | None => hoppr_core::chime::Chime::Limit,
+        Some(other) => {
+            eprintln!("unknown tone {other}; expected limit or hop");
+            return 2;
+        }
+    };
+    if hoppr_core::chime::play(kind) {
+        println!("played {which:?}");
+        0
+    } else {
+        eprintln!("no audio player could play the sound");
+        1
     }
 }
 
@@ -235,13 +259,18 @@ async fn cmd_hop(json: bool) -> i32 {
     }
 }
 
-async fn cmd_wire() -> i32 {
-    let s = settings();
-    let url = format!("http://127.0.0.1:{}", s.hoppr_proxy_port);
+/// `hoppr wire` points OpenCode at this Hoppr; `hoppr wire 41987` points it
+/// somewhere else on localhost.
+///
+/// The second form is what development needs: Hoppr is the thing being tested,
+/// OpenHop stays the everyday proxy, and flipping between them should not mean
+/// hand-editing JSON. `unwire` still restores the pre-Hoppr file.
+async fn cmd_wire(args: &[String]) -> i32 {
+    let url = wire_target(args, settings().hoppr_proxy_port);
     match opencode::wire(&url) {
         Ok(paths_touched) => {
             for p in paths_touched {
-                println!("wired {}", p.display());
+                println!("wired {} -> {}", p.display(), url);
             }
             if opencode::restart_service().await {
                 println!("opencode service restarted");
@@ -369,4 +398,58 @@ async fn cmd_run(args: &[String]) -> i32 {
     agent.stop().await;
     agent.persist().await;
     0
+}
+
+/// Where `hoppr wire [...]` should point OpenCode.
+///
+/// No argument means this Hoppr. A bare number is another local port, which is
+/// how development keeps OpenHop on the everyday path while Hoppr is the thing
+/// under test. Anything else is used as a URL.
+fn wire_target(args: &[String], own_port: u16) -> String {
+    match args.iter().skip(1).find(|a| !a.starts_with('-')) {
+        Some(t) if t.chars().all(|c| c.is_ascii_digit()) => format!("http://127.0.0.1:{t}"),
+        Some(t) => t.trim_end_matches('/').to_string(),
+        None => format!("http://127.0.0.1:{own_port}"),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::wire_target;
+
+    fn args(v: &[&str]) -> Vec<String> {
+        v.iter().map(|s| s.to_string()).collect()
+    }
+
+    #[test]
+    fn no_argument_means_this_hoppr() {
+        assert_eq!(
+            wire_target(&args(&["wire"]), 41988),
+            "http://127.0.0.1:41988"
+        );
+    }
+
+    #[test]
+    fn a_bare_number_is_a_port() {
+        assert_eq!(
+            wire_target(&args(&["wire", "41987"]), 41988),
+            "http://127.0.0.1:41987"
+        );
+    }
+
+    #[test]
+    fn flags_do_not_become_the_target() {
+        assert_eq!(
+            wire_target(&args(&["wire", "--json"]), 41988),
+            "http://127.0.0.1:41988"
+        );
+    }
+
+    #[test]
+    fn a_url_is_taken_as_given() {
+        assert_eq!(
+            wire_target(&args(&["wire", "http://127.0.0.1:41987/"]), 41988),
+            "http://127.0.0.1:41987"
+        );
+    }
 }

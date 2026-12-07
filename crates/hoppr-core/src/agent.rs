@@ -420,16 +420,27 @@ impl Agent {
         let mut after: Option<egress::Egress> = None;
         let mut last_err: Option<HopprError> = None;
         let mut moved = false;
+        // A `warp-cli` that refuses `tunnel rotate-keys` reconnects onto the
+        // same /64 forever. Hold the refusal so the report can name it instead
+        // of only saying "unchanged".
+        let mut refused_rotation: Option<String> = None;
 
         // Each pass rotates the key pair and reconnects. Cloudflare hands the
         // same /64 back often enough that a hop which stops at the first
         // address change can land straight back on a dead prefix, so a
         // blacklisted answer is rotated again rather than accepted.
         for attempt in 1..=HOP_PASSES {
-            if let Err(e) = warp.reconnect().await {
-                tracing::warn!(attempt, error = %e, "reconnect failed");
-                last_err = Some(e);
-                continue;
+            match warp.reconnect().await {
+                Ok((_, rotated)) => {
+                    if let Some(detail) = rotated.first_error() {
+                        refused_rotation = Some(detail);
+                    }
+                }
+                Err(e) => {
+                    tracing::warn!(attempt, error = %e, "reconnect failed");
+                    last_err = Some(e);
+                    continue;
+                }
             }
 
             match egress::probe(warp_addr).await {
@@ -497,8 +508,13 @@ impl Agent {
             "new egress".to_string()
         } else if !verified {
             "connected — could not measure the address before the hop".to_string()
+        } else if let Some(why) = &refused_rotation {
+            // The useful case on a `warp-cli` that does not take the rotation
+            // commands at all: say what it said, because "unchanged" on its own
+            // sends the user looking in the wrong place.
+            format!("connected, address unchanged — WARP refused the rotation: {why}")
         } else {
-            "connected, address unchanged after {HOP_PASSES} rotations".to_string()
+            format!("connected, address unchanged after {HOP_PASSES} rotations")
         };
 
         {
@@ -537,6 +553,16 @@ impl Agent {
             snap.updated_at = now_ms();
         }
         self.refresh().await;
+
+        // Only a hop that actually changed the prefix is worth a sound. A
+        // rotation that handed back the same /64 has not done anything yet,
+        // and chiming for it would teach the user to ignore the chime.
+        if moved && after.is_some() {
+            let settings = self.settings().await;
+            if settings.chime {
+                crate::chime::play(crate::chime::Chime::Hop);
+            }
+        }
 
         Ok(HopReport {
             ok: after.is_some(),
@@ -838,6 +864,9 @@ impl Agent {
                     s.updated_at = now_ms();
                 }
                 // The limit itself is worth keeping even when auto-hop is off.
+                if self.settings().await.chime {
+                    crate::chime::play(crate::chime::Chime::Limit);
+                }
                 self.persist().await;
                 tracing::warn!("free limit detected in log");
 

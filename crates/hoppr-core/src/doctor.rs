@@ -132,7 +132,25 @@ pub async fn run(settings: &Settings) -> Vec<Check> {
         out.push(Check::skip("warp proxy mode", "warp-cli missing"));
     }
 
-    // 4. warp listener
+    // 4. the rotation commands this whole thing depends on
+    if let Some(w) = &warp {
+        if w.rotation_supported().await {
+            out.push(Check::pass(
+                "warp rotation",
+                "tunnel rotate-keys and endpoint reset are available",
+            ));
+        } else {
+            out.push(Check::fail(
+                "warp rotation",
+                "this warp-cli does not list `tunnel rotate-keys`",
+                "update Cloudflare WARP from 1.1.1.1 — hops cannot move the address without it",
+            ));
+        }
+    } else {
+        out.push(Check::skip("warp rotation", "warp-cli missing"));
+    }
+
+    // 5. warp listener
     if port_open(settings.warp_proxy_port) {
         out.push(Check::pass(
             "warp listener",

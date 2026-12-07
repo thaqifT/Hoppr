@@ -151,6 +151,7 @@ export type Settings = {
   rotate_on_stale: boolean;
   hide_on_close: boolean;
   launch_at_login: boolean;
+  chime: boolean;
   verify_ip: boolean;
   hide_limit_banner: boolean;
 };

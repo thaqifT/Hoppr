@@ -642,10 +642,24 @@ pub fn run() {
                         // `hoppr run` wires OpenCode before it serves traffic.
                         // The window has to do the same: a GUI user should not
                         // have to find Settings → Wire before their traffic is
-                        // actually proxied. Skipped when something else already
-                        // points OpenCode at us.
+                        // actually proxied.
+                        //
+                        // But only onto a blank slate. If the service file
+                        // already names some other proxy, something else owns
+                        // this machine's traffic - another tool, another build
+                        // of Hoppr, the user's own setup - and quietly taking
+                        // it over on launch is not ours to do. The Wire button
+                        // is right there when they want it.
                         let port = addr.port();
-                        if !opencode::status(port).wired {
+                        let wiring = opencode::status(port);
+                        if wiring.wired {
+                            // already us
+                        } else if let Some(other) = wiring.proxy_url.as_deref() {
+                            tracing::info!(
+                                %other,
+                                "OpenCode is wired to another proxy; leaving it alone"
+                            );
+                        } else {
                             let url = format!("http://127.0.0.1:{port}");
                             match opencode::wire(&url) {
                                 Ok(touched) => {

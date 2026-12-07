@@ -396,11 +396,30 @@ pub fn find_install() -> Option<Install> {
         if !asar.is_file() {
             continue;
         }
-        // .../<bundle>/Contents/Resources/app.asar  (macOS)
-        // .../ai.opencode.desktop/resources/app.asar (Windows, Linux)
+        // .../<bundle>.app/Contents/Resources/app.asar  (macOS)
+        // .../ai.opencode.desktop/resources/app.asar     (Windows, Linux)
+        //
+        // The macOS layout is recognised by `Contents` above `Resources` and a
+        // `.app` above that - not by the name `Resources` alone. Windows ships
+        // a lowercase `resources` folder, which matches `Resources`
+        // case-insensitively, so a name test sends the Windows build looking
+        // for `Contents/MacOS/OpenCode` and the fuse read fails on a file that
+        // does not exist.
         let resources = asar.parent()?;
-        let (bundle, exe) = if resources.file_name()?.eq_ignore_ascii_case("Resources") {
-            let contents = resources.parent()?;
+        let contents = resources.parent();
+        let is_bundle = resources.file_name()?.eq_ignore_ascii_case("Resources")
+            && contents
+                .and_then(|c| c.file_name())
+                .map(|n| n.eq_ignore_ascii_case("Contents"))
+                .unwrap_or(false)
+            && contents
+                .and_then(|c| c.parent())
+                .and_then(|b| b.extension())
+                .map(|e| e.eq_ignore_ascii_case("app"))
+                .unwrap_or(false);
+
+        let (bundle, exe) = if is_bundle {
+            let contents = contents?;
             let bundle = contents.parent()?;
             let exe = contents.join("MacOS").join("OpenCode");
             (bundle.to_path_buf(), exe)
